@@ -1,4 +1,15 @@
 // src-tauri/src/lib.rs — Tauri application entry point.
+//
+// vault_path() uses dirs::data_dir() which resolves to:
+//   Windows : %APPDATA%\Vaulto\vault.enc  (e.g. C:\Users\<user>\AppData\Roaming\Vaulto\vault.enc)
+//   macOS   : ~/Library/Application Support/Vaulto/vault.enc
+//   Linux   : ~/.local/share/Vaulto/vault.enc
+//   Android : <app_data_dir>/Vaulto/vault.enc  (via dirs crate)
+//
+// WindowEvent::Focused is part of the Tauri 2 cross-platform API and is
+// supported on Windows, macOS, and Linux (X11/Wayland). Mobile platforms
+// (Android, iOS) may not emit Focused events; the auto-lock there relies
+// solely on the inactivity timer.
 mod commands;
 mod crypto;
 mod entry;

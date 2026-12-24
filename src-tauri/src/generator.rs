@@ -38,3 +38,50 @@ pub fn generate(opts: &GenerateOptions) -> Result<String, String> {
         .collect();
     Ok(password)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opts(length: usize, upper: bool, lower: bool, digit: bool, symbol: bool) -> GenerateOptions {
+        GenerateOptions { length, use_upper: upper, use_lower: lower, use_digit: digit, use_symbol: symbol }
+    }
+
+    #[test]
+    fn generate_empty_charset() {
+        assert!(generate(&opts(16, false, false, false, false)).is_err());
+    }
+
+    #[test]
+    fn generate_too_short() {
+        assert!(generate(&opts(3, true, true, true, false)).is_err());
+    }
+
+    #[test]
+    fn generate_too_long() {
+        assert!(generate(&opts(129, true, true, true, false)).is_err());
+    }
+
+    #[test]
+    fn generate_length_correct() {
+        let pw = generate(&opts(16, true, true, true, false)).unwrap();
+        assert_eq!(pw.chars().count(), 16);
+    }
+
+    #[test]
+    fn generate_only_digits() {
+        let pw = generate(&opts(32, false, false, true, false)).unwrap();
+        assert!(pw.chars().all(|c| c.is_ascii_digit()), "non-digit in digit-only password: {pw}");
+    }
+
+    #[test]
+    fn generate_contains_symbol() {
+        // With symbols enabled, at least one of many draws must include a
+        // non-alphanumeric character (probabilistically near-certain over 100 runs).
+        let saw_symbol = (0..100).any(|_| {
+            let pw = generate(&opts(16, false, false, false, true)).unwrap();
+            pw.chars().any(|c| !c.is_ascii_alphanumeric())
+        });
+        assert!(saw_symbol, "symbol charset never produced a symbol character");
+    }
+}

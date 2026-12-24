@@ -6,7 +6,6 @@ use argon2::{
     password_hash::rand_core::RngCore,
     Argon2, Params,
 };
-use zeroize::Zeroize;
 
 pub const SALT_LEN: usize = 16;
 pub const NONCE_LEN: usize = 12;
@@ -54,6 +53,7 @@ pub fn decrypt(key: &[u8; KEY_LEN], nonce: &[u8; NONCE_LEN], ciphertext: &[u8]) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zeroize::Zeroize;
 
     #[test]
     fn roundtrip() {

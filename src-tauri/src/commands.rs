@@ -252,6 +252,20 @@ mod tests {
         // Large failure count must never exceed BACKOFF_CAP.
         assert_eq!(unlock_backoff(MAX_FAILED_UNLOCKS + 100), Some(BACKOFF_CAP));
     }
+
+    #[test]
+    fn backoff_exact_cap() {
+        // extra = 16 is the clamp boundary: 5s << 16 exceeds the cap, so the
+        // result must clamp to exactly BACKOFF_CAP.
+        assert_eq!(unlock_backoff(MAX_FAILED_UNLOCKS + 16), Some(BACKOFF_CAP));
+    }
+
+    #[test]
+    fn backoff_one_before_cap() {
+        // extra = 15 still below the clamp boundary; doubling stays within cap.
+        let w = unlock_backoff(MAX_FAILED_UNLOCKS + 15).unwrap();
+        assert!(w <= BACKOFF_CAP, "wait {w:?} exceeds cap {BACKOFF_CAP:?}");
+    }
 }
 
 #[tauri::command]

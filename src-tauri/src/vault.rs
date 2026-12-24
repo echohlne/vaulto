@@ -22,6 +22,8 @@ struct VaultFileV1 {
     entries: Vec<Entry>,
 }
 
+// VaultSession intentionally does not derive Debug to prevent key material
+// from being accidentally logged. The key field is zeroed on Drop.
 pub struct VaultSession {
     key: [u8; crypto::KEY_LEN],
     salt: [u8; crypto::SALT_LEN],
@@ -619,5 +621,129 @@ mod tests {
         assert!(bak.exists(), ".bak file must exist after second persist");
         let bak_session = load_at(&bak, "pw").unwrap();
         assert!(bak_session.entries.is_empty(), ".bak should hold the pre-add state");
+    }
+
+    #[test]
+    fn load_at_missing_file() {
+        let path = tmp_path();
+        // Path exists (dir created) but the vault file itself does not.
+        assert!(load_at(&path, "pw").is_err());
+    }
+
+    #[test]
+    fn load_at_too_short() {
+        let path = tmp_path();
+        fs::write(&path, vec![0u8; 10]).unwrap();
+        // Avoid unwrap_err(): VaultSession deliberately has no Debug impl so
+        // key material can never be formatted into logs.
+        match load_at(&path, "pw") {
+            Ok(_) => panic!("expected error for too-short vault file"),
+            Err(err) => assert!(
+                err.contains("corrupted or too short"),
+                "unexpected error: {err}"
+            ),
+        }
+    }
+
+    #[test]
+    fn load_at_truncated_ciphertext() {
+        // Build a valid v1 blob, then chop bytes off the end so the file
+        // length still passes the minimum-size gate but the GCM tag is gone.
+        let path = tmp_path();
+        let blob = make_blob_v1("pw", &[]);
+        let truncated = &blob[..blob.len() - 8];
+        fs::write(&path, truncated).unwrap();
+        assert!(load_at(&path, "pw").is_err());
+    }
+
+    #[test]
+    fn update_nonexistent_entry() {
+        let path = tmp_path();
+        create_at(&path, "pw").unwrap();
+        let mut session = load_at(&path, "pw").unwrap();
+        let err = session.update("no-such-id", EntryInput {
+            title: "T".into(), username: "u".into(), password: "p".into(),
+            url: String::new(), notes: String::new(), tags: vec![],
+        }).unwrap_err();
+        assert!(err.contains("entry not found"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn get_password_nonexistent() {
+        let path = tmp_path();
+        create_at(&path, "pw").unwrap();
+        let session = load_at(&path, "pw").unwrap();
+        assert!(session.password_of("no-such-id").is_err());
+    }
+
+    #[test]
+    fn username_of_nonexistent() {
+        let path = tmp_path();
+        create_at(&path, "pw").unwrap();
+        let session = load_at(&path, "pw").unwrap();
+        assert!(session.username_of("no-such-id").is_err());
+    }
+
+    #[test]
+    fn tags_roundtrip() {
+        let path = tmp_path();
+        create_at(&path, "pw").unwrap();
+        let mut session = load_at(&path, "pw").unwrap();
+        session.add(EntryInput {
+            title: "Tagged".into(), username: "u".into(), password: "p".into(),
+            url: String::new(), notes: String::new(),
+            tags: vec!["work".into(), "email".into()],
+        });
+
+        let session2 = load_at(&path, "pw").unwrap();
+        assert_eq!(session2.entries[0].tags, vec!["work".to_string(), "email".to_string()]);
+    }
+
+    #[test]
+    fn update_keeps_password_when_empty() {
+        let path = tmp_path();
+        create_at(&path, "pw").unwrap();
+        let mut session = load_at(&path, "pw").unwrap();
+        let meta = session.add(EntryInput {
+            title: "T".into(), username: "u".into(), password: "original".into(),
+            url: String::new(), notes: String::new(), tags: vec![],
+        });
+        session.update(&meta.id, EntryInput {
+            title: "T2".into(), username: "u".into(), password: String::new(),
+            url: String::new(), notes: String::new(), tags: vec![],
+        }).unwrap();
+
+        let session2 = load_at(&path, "pw").unwrap();
+        assert_eq!(session2.password_of(&meta.id).unwrap(), "original");
+    }
+
+    #[test]
+    fn update_replaces_password_when_given() {
+        let path = tmp_path();
+        create_at(&path, "pw").unwrap();
+        let mut session = load_at(&path, "pw").unwrap();
+        let meta = session.add(EntryInput {
+            title: "T".into(), username: "u".into(), password: "original".into(),
+            url: String::new(), notes: String::new(), tags: vec![],
+        });
+        session.update(&meta.id, EntryInput {
+            title: "T2".into(), username: "u".into(), password: "replaced".into(),
+            url: String::new(), notes: String::new(), tags: vec![],
+        }).unwrap();
+
+        let session2 = load_at(&path, "pw").unwrap();
+        assert_eq!(session2.password_of(&meta.id).unwrap(), "replaced");
+    }
+
+    #[test]
+    fn timestamp_midnight() {
+        // 1970-01-01 23:59 UTC
+        assert_eq!(format_timestamp(86_399), "1970-01-01 23:59");
+    }
+
+    #[test]
+    fn timestamp_just_after_midnight() {
+        // 1970-01-02 00:00 UTC — day rollover boundary
+        assert_eq!(format_timestamp(86_400), "1970-01-02 00:00");
     }
 }
