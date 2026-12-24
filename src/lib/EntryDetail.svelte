@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, type EntryMeta } from './api';
+  import { api, type EntryMeta, formatTs } from './api';
 
   let {
     entry,
@@ -104,6 +104,17 @@
       </div>
     {/if}
 
+    {#if entry.tags && entry.tags.length > 0}
+      <div class="field">
+        <dt>标签</dt>
+        <dd class="tags-row">
+          {#each entry.tags as tag}
+            <span class="tag">{tag}</span>
+          {/each}
+        </dd>
+      </div>
+    {/if}
+
     {#if entry.notes}
       <div class="field">
         <dt>备注</dt>
@@ -113,7 +124,7 @@
   </dl>
 
   <p class="meta">
-    创建于 {entry.created_at} &nbsp;·&nbsp; 修改于 {entry.updated_at}
+    创建于 {formatTs(entry.created_at)} &nbsp;·&nbsp; 修改于 {formatTs(entry.updated_at)}
   </p>
 
   <div class="actions">
@@ -150,6 +161,12 @@
     white-space: pre-wrap;
     color: #374151;
     line-height: 1.5;
+  }
+  .tags-row { display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; }
+  .tag {
+    background: #e0e7ff; color: #3730a3;
+    padding: .15rem .5rem; border-radius: 999px;
+    font-size: .75rem; font-weight: 500;
   }
   .copy-inline {
     background: none; border: none; cursor: pointer;

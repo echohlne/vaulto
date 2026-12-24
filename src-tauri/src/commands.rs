@@ -177,6 +177,12 @@ pub fn get_password(entry_id: String, state: State<AppState>) -> Result<String, 
 #[tauri::command]
 pub fn add_entry(entry: EntryInput, state: State<AppState>) -> Result<EntryMeta, String> {
     touch(&state);
+    if entry.title.len() > 200 {
+        return Err("标题不能超过 200 个字符".into());
+    }
+    if entry.password.len() > 1000 {
+        return Err("密码不能超过 1000 个字符".into());
+    }
     let mut lock = state.session.lock().unwrap();
     let session = lock.as_mut().ok_or("vault is locked")?;
     Ok(session.add(entry))
@@ -189,9 +195,25 @@ pub fn update_entry(
     state: State<AppState>,
 ) -> Result<(), String> {
     touch(&state);
+    if entry.title.len() > 200 {
+        return Err("标题不能超过 200 个字符".into());
+    }
+    if !entry.password.is_empty() && entry.password.len() > 1000 {
+        return Err("密码不能超过 1000 个字符".into());
+    }
     let mut lock = state.session.lock().unwrap();
     let session = lock.as_mut().ok_or("vault is locked")?;
     session.update(&entry_id, entry)
+}
+
+#[tauri::command]
+pub fn change_master_password(
+    old_password: String,
+    new_password: String,
+    state: State<AppState>,
+) -> Result<(), String> {
+    touch(&state);
+    crate::vault::change_password(&old_password, &new_password)
 }
 
 #[tauri::command]

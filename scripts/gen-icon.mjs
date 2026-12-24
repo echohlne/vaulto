@@ -99,37 +99,31 @@ function sdArcTop(x, y, cx, cy, R, W, cutoff) {
 }
 
 // ---- palette ---------------------------------------------------------------
-const TOP = [59, 130, 246, 255];   // #3b82f6
-const BOT = [30, 58, 138, 255];    // #1e3a8a
-const BODY = [248, 250, 252, 255]; // #f8fafc
-const DARK = [15, 23, 42, 255];    // #0f172a (keyhole)
+const BG   = [30, 41, 59, 255];    // #1e293b dark slate plate
+const LOCK = [248, 250, 252, 255]; // #f8fafc near-white padlock
 
 // ---- render ----------------------------------------------------------------
-// 2x supersampling for smooth edges.
-for (let y = 0; y < S * 2; y++) {
-  const py = (y + 0.5) / 2;
-  for (let x = 0; x < S * 2; x++) {
-    const pxx = (x + 0.5) / 2;
+// 3x supersampling for smooth edges.
+const SS = 3;
+for (let y = 0; y < S * SS; y++) {
+  const py = (y + 0.5) / SS;
+  for (let x = 0; x < S * SS; x++) {
+    const pxx = (x + 0.5) / SS;
+    const cx = S / 2, cy = S / 2;
 
-    // plate: rounded square inset 0, radius 180
-    const dPlate = sdRoundRect(pxx, py, 0, 0, S, S, 190);
-    if (dPlate < 0.5) {
-      const t = py / S;
-      setPx(x >> 1, y >> 1, mix(TOP, BOT, t));
-    }
+    // Dark circular plate filling the canvas (icons mask to circles/squares).
+    const dPlate = Math.hypot(pxx - cx, py - cy) - S / 2;
+    if (dPlate < 0) setPx(x / SS | 0, y / SS | 0, BG);
 
-    // padlock body: rounded rect 300..724 x, 500..870 y, radius 56
-    const dBody = sdRoundRect(pxx, py, 300, 500, 724, 870, 56);
-    if (dBody < 0.5) setPx(x >> 1, y >> 1, BODY);
+    // Padlock, centred and large: total lock spans roughly 300..724 x.
+    // Shackle: stroked circle, centre (512, 420) R=120 W=72, top half only.
+    const dShackle = sdArcTop(pxx, py, 512, 420, 120, 72, 420);
+    // Body: rounded rect 322..702 x, 470..780 y, radius 64.
+    const dBody = sdRoundRect(pxx, py, 322, 470, 702, 780, 64);
 
-    // shackle: stroked circle, centre (512, 500) R=132 W=76, top half only
-    const dShackle = sdArcTop(pxx, py, 512, 500, 132, 76, 500);
-    if (dShackle < 0.5) setPx(x >> 1, y >> 1, BODY);
-
-    // keyhole: circle r=52 at (512, 660) + stem to y=770
-    const dKHole = Math.hypot(pxx - 512, py - 660) - 52;
-    const dStem = sdRoundRect(pxx, py, 490, 680, 534, 780, 16);
-    if (dKHole < 0.5 || dStem < 0.5) setPx(x >> 1, y >> 1, DARK);
+    // Union of shackle and body — solid white padlock silhouette.
+    const dLock = Math.min(dShackle, dBody);
+    if (dLock < 0) setPx(x / SS | 0, y / SS | 0, LOCK);
   }
 }
 

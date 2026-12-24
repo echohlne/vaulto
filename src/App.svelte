@@ -36,6 +36,12 @@
   let selectedId = $state<string | null>(null);
   let view = $state<View | null>(null);
   let editingEntry = $state<EntryMeta | null>(null); // null = new entry
+  let showSettings = $state(false);
+  let oldPw = $state('');
+  let newPw = $state('');
+  let newPw2 = $state('');
+  let pwError = $state('');
+  let pwSaving = $state(false);
 
   let selectedEntry = $derived(entries.find(e => e.id === selectedId) ?? null);
 
@@ -124,6 +130,28 @@
     }
   }
 
+  function openSettings() {
+    oldPw = ''; newPw = ''; newPw2 = ''; pwError = '';
+    showSettings = true;
+  }
+
+  async function submitChangePassword(e: SubmitEvent) {
+    e.preventDefault();
+    pwError = '';
+    if (!newPw) { pwError = '新密码不能为空'; return; }
+    if (newPw !== newPw2) { pwError = '两次输入的新密码不一致'; return; }
+    pwSaving = true;
+    try {
+      await api.changeMasterPassword(oldPw, newPw);
+      showSettings = false;
+      oldPw = newPw = newPw2 = '';
+    } catch (err) {
+      pwError = String(err);
+    } finally {
+      pwSaving = false;
+    }
+  }
+
   $effect(() => {
     refreshStatus();
   });
@@ -196,7 +224,10 @@
   <div class="app-layout">
     <header class="topbar">
       <span class="logo">🔐 Vaulto</span>
-      <button class="btn-lock" onclick={lock}>锁定</button>
+      <div class="topbar-actions">
+        <button class="btn-lock" onclick={openSettings}>设置</button>
+        <button class="btn-lock" onclick={lock}>锁定</button>
+      </div>
     </header>
 
     <div class="workspace">
@@ -227,6 +258,35 @@
           </div>
         {/if}
       </main>
+    </div>
+  </div>
+{/if}
+
+{#if showSettings}
+  <div class="modal-overlay" onclick={() => (showSettings = false)}>
+    <div class="modal-card" onclick={e => e.stopPropagation()}>
+      <h2>修改主密码</h2>
+      <form onsubmit={submitChangePassword}>
+        <label>
+          <span>当前密码</span>
+          <input type="password" bind:value={oldPw} placeholder="当前主密码" />
+        </label>
+        <label>
+          <span>新密码</span>
+          <input type="password" bind:value={newPw} placeholder="新主密码" />
+        </label>
+        <label>
+          <span>确认新密码</span>
+          <input type="password" bind:value={newPw2} placeholder="再次输入新密码" />
+        </label>
+        {#if pwError}<p class="error">{pwError}</p>{/if}
+        <div class="modal-actions">
+          <button type="submit" class="btn-primary" disabled={pwSaving}>
+            {pwSaving ? '保存中…' : '保存'}
+          </button>
+          <button type="button" class="btn-secondary" onclick={() => (showSettings = false)}>取消</button>
+        </div>
+      </form>
     </div>
   </div>
 {/if}
@@ -283,6 +343,42 @@
     padding: .3rem .75rem; border-radius: 5px; cursor: pointer; font-size: .82rem;
   }
   .btn-lock:hover { background: rgba(255,255,255,.18); }
+  .topbar-actions { display: flex; gap: .5rem; }
+
+  /* Settings modal */
+  .modal-overlay {
+    position: fixed; inset: 0;
+    background: rgba(15, 23, 42, .45);
+    display: flex; align-items: center; justify-content: center;
+    z-index: 100;
+  }
+  .modal-card {
+    background: #fff; border-radius: 10px;
+    padding: 1.75rem 1.9rem; width: 22rem;
+    display: flex; flex-direction: column; gap: .9rem;
+    box-shadow: 0 8px 30px rgba(0,0,0,.2);
+  }
+  .modal-card h2 { margin: 0; font-size: 1.1rem; }
+  .modal-card form { display: flex; flex-direction: column; gap: .8rem; }
+  .modal-card label { display: flex; flex-direction: column; gap: .25rem; font-size: .85rem; }
+  .modal-card label > span { color: #374151; font-weight: 600; }
+  .modal-card input {
+    padding: .45rem .6rem; border: 1px solid #cbd5e1;
+    border-radius: 5px; font-size: .9rem; outline: none;
+  }
+  .modal-card input:focus { border-color: #2563eb; }
+  .modal-actions { display: flex; gap: .6rem; }
+  .btn-primary {
+    background: #2563eb; color: #fff; border: none;
+    padding: .45rem 1.1rem; border-radius: 5px; cursor: pointer; font-size: .9rem;
+  }
+  .btn-primary:hover { background: #1d4ed8; }
+  .btn-primary:disabled { background: #93c5fd; cursor: not-allowed; }
+  .btn-secondary {
+    background: #fff; border: 1px solid #cbd5e1; color: #374151;
+    padding: .45rem 1.1rem; border-radius: 5px; cursor: pointer; font-size: .9rem;
+  }
+  .btn-secondary:hover { background: #f1f5f9; }
   .workspace {
     display: flex; flex: 1; overflow: hidden;
   }

@@ -17,6 +17,8 @@
   let password = $state('');
   let url = $state('');
   let notes = $state('');
+  let tags = $state<string[]>([]);
+  let tagDraft = $state('');
   let showPw = $state(false);
   let showGen = $state(false);
   let error = $state('');
@@ -28,8 +30,30 @@
     username = entry?.username ?? '';
     url      = entry?.url      ?? '';
     notes    = entry?.notes    ?? '';
+    tags     = [...(entry?.tags ?? [])];
     password = '';
   });
+
+  function commitTagDraft() {
+    const parts = tagDraft.split(/[,，]/).map(t => t.trim()).filter(Boolean);
+    for (const p of parts) {
+      if (!tags.includes(p) && tags.length < 20) tags = [...tags, p];
+    }
+    tagDraft = '';
+  }
+
+  function onTagKeydown(e: KeyboardEvent) {
+    if (e.key === 'Enter' || e.key === ',') {
+      e.preventDefault();
+      commitTagDraft();
+    } else if (e.key === 'Backspace' && tagDraft === '' && tags.length > 0) {
+      tags = tags.slice(0, -1);
+    }
+  }
+
+  function removeTag(t: string) {
+    tags = tags.filter(x => x !== t);
+  }
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
@@ -48,6 +72,7 @@
       password,
       url: url.trim(),
       notes,
+      tags,
     };
     saving = true;
     try {
@@ -71,12 +96,12 @@
   <form onsubmit={submit}>
     <label>
       <span>标题 *</span>
-      <input type="text" bind:value={title} placeholder="如：GitHub" />
+      <input type="text" maxlength="200" bind:value={title} placeholder="如：GitHub" />
     </label>
 
     <label>
       <span>用户名</span>
-      <input type="text" bind:value={username} placeholder="登录名 / 邮箱" />
+      <input type="text" maxlength="200" bind:value={username} placeholder="登录名 / 邮箱" />
     </label>
 
     <label>
@@ -84,6 +109,7 @@
       <div class="pw-row">
         <input
           type={showPw ? 'text' : 'password'}
+          maxlength="1000"
           bind:value={password}
           placeholder={entry ? '留空保持原密码' : '密码'}
           autocomplete="new-password"
@@ -103,8 +129,29 @@
 
     <label>
       <span>网址</span>
-      <input type="text" bind:value={url} placeholder="https://…" />
+      <input type="text" maxlength="500" bind:value={url} placeholder="https://…" />
     </label>
+
+    <div class="field-tags">
+      <span class="field-label">标签</span>
+      <div class="tags-box">
+        {#each tags as tag (tag)}
+          <span class="tag">
+            {tag}
+            <button type="button" class="tag-x" onclick={() => removeTag(tag)} title="移除">×</button>
+          </span>
+        {/each}
+        <input
+          class="tag-input"
+          type="text"
+          placeholder={tags.length === 0 ? '输入后按回车添加' : ''}
+          maxlength="30"
+          bind:value={tagDraft}
+          onkeydown={onTagKeydown}
+          onblur={commitTagDraft}
+        />
+      </div>
+    </div>
 
     <label>
       <span>备注</span>
@@ -146,6 +193,30 @@
   }
   .btn-icon:hover { background: #e0e7ff; }
   .actions { display: flex; gap: .6rem; }
+  .field-tags { display: flex; flex-direction: column; gap: .25rem; font-size: .85rem; }
+  .field-label { color: #374151; font-weight: 600; }
+  .tags-box {
+    display: flex; flex-wrap: wrap; gap: .3rem; align-items: center;
+    border: 1px solid #cbd5e1; border-radius: 5px;
+    padding: .3rem .4rem; background: #fff;
+    cursor: text;
+  }
+  .tags-box:focus-within { border-color: #2563eb; }
+  .tag {
+    display: inline-flex; align-items: center; gap: .2rem;
+    background: #e0e7ff; color: #3730a3;
+    padding: .12rem .35rem .12rem .5rem;
+    border-radius: 999px; font-size: .78rem; font-weight: 500;
+  }
+  .tag-x {
+    background: none; border: none; cursor: pointer; color: inherit;
+    padding: 0; font-size: .9rem; line-height: 1;
+  }
+  .tag-x:hover { color: #dc2626; }
+  .tag-input {
+    border: none; outline: none; flex: 1; min-width: 8rem;
+    padding: .1rem; font-size: .9rem; font-family: inherit; background: transparent;
+  }
   .btn-primary {
     background: #2563eb; color: #fff; border: none;
     padding: .45rem 1.1rem; border-radius: 5px; cursor: pointer; font-size: .9rem;

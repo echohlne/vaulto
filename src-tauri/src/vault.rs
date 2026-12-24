@@ -211,6 +211,7 @@ impl VaultSession {
             password: input.password,
             url: input.url,
             notes: input.notes,
+            tags: input.tags,
             created_at: now.clone(),
             updated_at: now,
         };
@@ -235,6 +236,7 @@ impl VaultSession {
         }
         entry.url = input.url;
         entry.notes = input.notes;
+        entry.tags = input.tags;
         entry.updated_at = now_iso();
         self.persist();
         Ok(())
@@ -258,12 +260,61 @@ impl VaultSession {
     }
 }
 
+/// Human-readable UTC timestamp, `YYYY-MM-DD HH:MM`, from std-only math.
+/// Callers on the frontend additionally accept legacy `unix:<secs>` values.
 fn now_iso() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    format!("unix:{secs}")
+    format_timestamp(secs)
+}
+
+/// Convert UNIX seconds to `YYYY-MM-DD HH:MM` (UTC) using civil-date math.
+/// Pure so it can be unit-tested against known epoch values.
+fn format_timestamp(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let (h, m) = (rem / 3600, (rem % 3600) / 60);
+
+    // Howard Hinnant's civil_from_days algorithm.
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let year = if month <= 2 { y + 1 } else { y };
+
+    format!("{year:04}-{month:02}-{d:02} {h:02}:{m:02}")
+}
+
+/// Re-encrypt the entire vault under a new master password:
+/// load with the old password (validates it), then rewrite with a fresh
+/// salt derived from the new password.
+pub fn change_password(old: &str, new: &str) -> Result<(), String> {
+    change_password_at(&vault_path(), old, new)
+}
+
+fn change_password_at(path: &std::path::Path, old: &str, new: &str) -> Result<(), String> {
+    let session = load_at(path, old)?;
+    let (new_salt, new_key) = {
+        let salt = crypto::random_salt();
+        let key = crypto::derive_key(new, &salt);
+        (salt, key)
+    };
+    let plaintext = serde_json::to_vec(&VaultFileV1 { entries: session.entries.clone() })
+        .map_err(|e| e.to_string())?;
+    let blob = encode_blob(CURRENT_VERSION, &new_salt, &new_key, &plaintext);
+    // Write via temp file + rename so a crash never leaves a half-written vault.
+    let tmp = path.with_extension("enc.tmp");
+    fs::write(&tmp, &blob).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    drop(session);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -300,7 +351,7 @@ mod tests {
         let entry = Entry {
             id: "1".into(), title: "GitHub".into(), username: "user".into(),
             password: "secret".into(), url: "https://github.com".into(),
-            notes: "".into(), created_at: "unix:0".into(), updated_at: "unix:0".into(),
+            notes: "".into(), tags: vec![], created_at: "unix:0".into(), updated_at: "unix:0".into(),
         };
         let blob = make_blob_v1("pw", &[entry.clone()]);
         let version = blob[0];
@@ -348,7 +399,7 @@ mod tests {
         let entry = Entry {
             id: "1".into(), title: "T".into(), username: "u".into(),
             password: "p".into(), url: String::new(), notes: String::new(),
-            created_at: "unix:0".into(), updated_at: "unix:0".into(),
+            tags: vec![], created_at: "unix:0".into(), updated_at: "unix:0".into(),
         };
         let plaintext = serde_json::to_vec(&VaultFileV1 { entries: vec![entry] }).unwrap();
         let (nonce, ct) = crypto::encrypt(&key, &plaintext);
@@ -416,6 +467,7 @@ mod tests {
         let meta = session.add(EntryInput {
             title: "GitHub".into(), username: "u".into(),
             password: "secret".into(), url: "https://github.com".into(), notes: "".into(),
+            tags: vec![],
         });
         assert_eq!(meta.title, "GitHub");
 
@@ -432,11 +484,11 @@ mod tests {
         let mut session = load_at(&path, "pw").unwrap();
         let meta = session.add(EntryInput {
             title: "Old".into(), username: "u".into(), password: "p".into(),
-            url: String::new(), notes: String::new(),
+            url: String::new(), notes: String::new(), tags: vec![],
         });
         session.update(&meta.id, EntryInput {
             title: "New".into(), username: "u".into(), password: "p2".into(),
-            url: String::new(), notes: String::new(),
+            url: String::new(), notes: String::new(), tags: vec![],
         }).unwrap();
 
         let session2 = load_at(&path, "pw").unwrap();
@@ -451,7 +503,7 @@ mod tests {
         let mut session = load_at(&path, "pw").unwrap();
         let meta = session.add(EntryInput {
             title: "X".into(), username: "u".into(), password: "p".into(),
-            url: String::new(), notes: String::new(),
+            url: String::new(), notes: String::new(), tags: vec![],
         });
         session.delete(&meta.id).unwrap();
 
@@ -491,8 +543,48 @@ mod tests {
     fn entry_input_shape() {
         let input = EntryInput {
             title: "t".into(), username: "u".into(), password: "p".into(),
-            url: String::new(), notes: String::new(),
+            url: String::new(), notes: String::new(), tags: vec![],
         };
         assert!(!input.title.is_empty());
+    }
+
+    #[test]
+    fn format_timestamp_epoch() {
+        // 1970-01-01 00:00
+        assert_eq!(format_timestamp(0), "1970-01-01 00:00");
+    }
+
+    #[test]
+    fn format_timestamp_known_date() {
+        // 2026-12-24 14:00 UTC = 1798120800
+        assert_eq!(format_timestamp(1798120800), "2026-12-24 14:00");
+        // Leap-year boundary: 2024-02-29 12:34 UTC = 1709210040
+        assert_eq!(format_timestamp(1709210040), "2024-02-29 12:34");
+    }
+
+    #[test]
+    fn change_password_roundtrip() {
+        let path = tmp_path();
+        create_at(&path, "old").unwrap();
+        let mut s = load_at(&path, "old").unwrap();
+        s.add(EntryInput {
+            title: "X".into(), username: "u".into(), password: "p".into(),
+            url: String::new(), notes: String::new(), tags: vec![],
+        });
+        drop(s);
+        change_password_at(&path, "old", "new").unwrap();
+        // Old password no longer works.
+        assert!(load_at(&path, "old").is_err());
+        // New password works and data is intact.
+        let s2 = load_at(&path, "new").unwrap();
+        assert_eq!(s2.entries.len(), 1);
+        assert_eq!(s2.entries[0].title, "X");
+    }
+
+    #[test]
+    fn change_password_wrong_old_fails() {
+        let path = tmp_path();
+        create_at(&path, "correct").unwrap();
+        assert!(change_password_at(&path, "wrong", "new").is_err());
     }
 }

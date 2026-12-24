@@ -21,7 +21,8 @@
       : entries.filter(e =>
           e.title.toLowerCase().includes(search.toLowerCase()) ||
           e.username.toLowerCase().includes(search.toLowerCase()) ||
-          (e.url ?? '').toLowerCase().includes(search.toLowerCase())
+          (e.url ?? '').toLowerCase().includes(search.toLowerCase()) ||
+          (e.tags ?? []).some(t => t.toLowerCase().includes(search.toLowerCase()))
         )
   );
 

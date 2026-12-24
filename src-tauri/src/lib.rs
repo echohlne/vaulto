@@ -92,6 +92,7 @@ pub fn run() {
             commands::generate_password,
             commands::copy_password,
             commands::copy_username,
+            commands::change_master_password,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -8,6 +8,8 @@ pub struct Entry {
     pub password: String,
     pub url: String,
     pub notes: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -20,6 +22,8 @@ pub struct EntryMeta {
     pub username: String,
     pub url: String,
     pub notes: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -32,6 +36,7 @@ impl From<&Entry> for EntryMeta {
             username: e.username.clone(),
             url: e.url.clone(),
             notes: e.notes.clone(),
+            tags: e.tags.clone(),
             created_at: e.created_at.clone(),
             updated_at: e.updated_at.clone(),
         }
@@ -45,4 +50,6 @@ pub struct EntryInput {
     pub password: String,
     pub url: String,
     pub notes: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }

@@ -7,6 +7,7 @@ export interface EntryMeta {
   username: string;
   url: string;
   notes: string;
+  tags: string[];
   created_at: string;
   updated_at: string;
 }
@@ -17,6 +18,21 @@ export interface EntryInput {
   password: string;
   url: string;
   notes: string;
+  tags: string[];
+}
+
+/** Format a timestamp string from Rust. Legacy `unix:<secs>` values are
+ *  converted to a readable date; new values are already `YYYY-MM-DD HH:MM`. */
+export function formatTs(ts: string): string {
+  if (ts.startsWith('unix:')) {
+    const secs = parseInt(ts.slice(5), 10);
+    if (!isNaN(secs)) {
+      const d = new Date(secs * 1000);
+      const pad = (n: number) => String(n).padStart(2, '0');
+      return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+    }
+  }
+  return ts;
 }
 
 export const api = {
@@ -44,6 +60,8 @@ export const api = {
     invoke("copy_password", { entryId }),
   copyUsername: (entryId: string): Promise<void> =>
     invoke("copy_username", { entryId }),
+  changeMasterPassword: (oldPassword: string, newPassword: string): Promise<void> =>
+    invoke("change_master_password", { oldPassword, newPassword }),
 };
 
 export interface GenerateOptions {
