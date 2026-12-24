@@ -16,6 +16,9 @@ struct VaultFile {
 
 pub struct VaultSession {
     key: [u8; crypto::KEY_LEN],
+    /// Salt persisted alongside the ciphertext. Kept stable across saves so that
+    /// master_password + salt reproduces the session key on next unlock.
+    salt: [u8; crypto::SALT_LEN],
     entries: Vec<Entry>,
     path: PathBuf,
 }
@@ -82,8 +85,10 @@ pub fn load(master_password: &str) -> Result<VaultSession, String> {
     let mut key = crypto::derive_key(master_password, salt);
     let plaintext = crypto::decrypt(&key, &nonce, ciphertext)?;
     let file: VaultFile = serde_json::from_slice(&plaintext).map_err(|e| e.to_string())?;
+    let salt: [u8; crypto::SALT_LEN] = salt.try_into().map_err(|_| "bad salt".to_string())?;
     Ok(VaultSession {
         key,
+        salt,
         entries: file.entries,
         path,
     })
@@ -151,12 +156,11 @@ impl VaultSession {
             entries: self.entries.clone(),
         };
         let plaintext = serde_json::to_vec(&file).expect("serialize entries");
-        let salt = crypto::random_salt();
-        let mut key = crypto::derive_key_from_session(&self.key, &salt);
-        let (nonce, ciphertext) = crypto::encrypt(&key, &plaintext);
-        key.zeroize();
-        let mut blob = Vec::with_capacity(salt.len() + nonce.len() + ciphertext.len());
-        blob.extend_from_slice(&salt);
+        // Reuse the persisted salt so master_password + salt recreates the key
+        // on next unlock; only the nonce is fresh per save.
+        let (nonce, ciphertext) = crypto::encrypt(&self.key, &plaintext);
+        let mut blob = Vec::with_capacity(self.salt.len() + nonce.len() + ciphertext.len());
+        blob.extend_from_slice(&self.salt);
         blob.extend_from_slice(&nonce);
         blob.extend_from_slice(&ciphertext);
         fs::write(&self.path, &blob).expect("write vault file");

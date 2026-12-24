@@ -42,16 +42,6 @@ pub fn encrypt(key: &[u8; KEY_LEN], plaintext: &[u8]) -> ([u8; NONCE_LEN], Vec<u
     (nonce_bytes, ciphertext)
 }
 
-/// Re-encrypt vault using the in-memory key (persist path). Salt is re-randomized each save.
-/// This avoids storing the raw master password — the key is kept in VaultSession.
-pub fn derive_key_from_session(key: &[u8; KEY_LEN], salt: &[u8]) -> [u8; KEY_LEN] {
-    // Treat the existing session key bytes as "password material" for a cheap re-derive.
-    // In practice this is just HKDF-lite: encrypt a known label with the key.
-    // Simpler approach: directly copy the key (salt is used by caller for nonce diversity).
-    let _ = salt; // salt already incorporated at the call site for nonce randomness
-    *key
-}
-
 /// Decrypt AES-256-GCM ciphertext. Returns Err on wrong key or tampered data.
 pub fn decrypt(key: &[u8; KEY_LEN], nonce: &[u8; NONCE_LEN], ciphertext: &[u8]) -> Result<Vec<u8>, String> {
     let cipher = Aes256Gcm::new_from_slice(key).expect("valid key size");
