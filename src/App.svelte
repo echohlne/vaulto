@@ -10,6 +10,7 @@
 
   let status = $state<VaultStatus>('Loading');
   let masterPassword = $state('');
+  let confirmPassword = $state(''); // only used on Uninitialized screen
   let error = $state('');
   let cooldown = $state(0); // seconds remaining in unlock throttle
   let cooldownTimer: ReturnType<typeof setInterval> | null = null;
@@ -59,15 +60,47 @@
 
   async function createVault() {
     error = '';
+    if (masterPassword.length < 8) {
+      error = '主密码至少 8 位';
+      return;
+    }
+    const complexity = checkPasswordStrength(masterPassword);
+    if (!complexity.ok) {
+      error = complexity.hint;
+      return;
+    }
+    if (masterPassword !== confirmPassword) {
+      error = '两次输入的密码不一致';
+      return;
+    }
     try {
       await api.createVault(masterPassword);
       masterPassword = '';
+      confirmPassword = '';
       await refreshStatus();
       await loadEntries();
     } catch (e) {
       error = String(e);
     }
   }
+
+  /** Returns ok=true when the password meets minimum complexity. */
+  function checkPasswordStrength(pw: string): { ok: boolean; hint: string; label: string; color: string } {
+    const hasUpper  = /[A-Z]/.test(pw);
+    const hasLower  = /[a-z]/.test(pw);
+    const hasDigit  = /[0-9]/.test(pw);
+    const hasSymbol = /[^A-Za-z0-9]/.test(pw);
+    const variety   = [hasUpper, hasLower, hasDigit, hasSymbol].filter(Boolean).length;
+    if (pw.length < 8 || variety < 2) {
+      return { ok: false, hint: '主密码至少 8 位，且需包含大小写、数字或符号中的至少 2 种', label: '弱', color: '#dc2626' };
+    }
+    if (pw.length < 12 || variety < 3) {
+      return { ok: true, hint: '', label: '中', color: '#d97706' };
+    }
+    return { ok: true, hint: '', label: '强', color: '#16a34a' };
+  }
+
+  let createStrength = $derived(masterPassword ? checkPasswordStrength(masterPassword) : null);
 
   async function unlock() {
     error = '';
@@ -139,6 +172,9 @@
     e.preventDefault();
     pwError = '';
     if (!newPw) { pwError = '新密码不能为空'; return; }
+    if (newPw.length < 8) { pwError = '新密码至少 8 位'; return; }
+    const complexity = checkPasswordStrength(newPw);
+    if (!complexity.ok) { pwError = complexity.hint; return; }
     if (newPw !== newPw2) { pwError = '两次输入的新密码不一致'; return; }
     pwSaving = true;
     try {
@@ -197,7 +233,18 @@
       <p class="subtitle">创建你的密码库</p>
       <form onsubmit={e => { e.preventDefault(); createVault(); }}>
         <input type="password" bind:value={masterPassword} bind:this={pwInput}
-          placeholder="设置主密码" />
+          placeholder="设置主密码（至少 8 位）" />
+        {#if createStrength}
+          <div class="strength-bar">
+            <span class="strength-label" style:color={createStrength.color}>{createStrength.label}</span>
+            <div class="strength-track">
+              <div class="strength-fill" style:background={createStrength.color}
+                style:width={createStrength.label === '弱' ? '33%' : createStrength.label === '中' ? '66%' : '100%'}></div>
+            </div>
+          </div>
+        {/if}
+        <input type="password" bind:value={confirmPassword}
+          placeholder="再次输入主密码" />
         <button type="submit">创建密码库</button>
       </form>
       {#if error}<p class="error">{error}</p>{/if}
@@ -325,6 +372,16 @@
   }
   .auth-card button:hover { background: #1d4ed8; }
   .error { color: #dc2626; font-size: .85rem; margin: 0; }
+
+  /* Password strength bar */
+  .strength-bar {
+    display: flex; align-items: center; gap: .5rem;
+  }
+  .strength-label { font-size: .78rem; font-weight: 600; white-space: nowrap; width: 1.5rem; }
+  .strength-track {
+    flex: 1; height: 4px; background: #e2e8f0; border-radius: 2px; overflow: hidden;
+  }
+  .strength-fill { height: 100%; border-radius: 2px; transition: width .25s, background .25s; }
 
   /* Main layout */
   .app-layout {
