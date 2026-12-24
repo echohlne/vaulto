@@ -54,6 +54,37 @@
       onDelete();
     }
   }
+
+  // ---- Reveal password -----------------------------------------------
+  let revealedPw = $state<string | null>(null);
+  let revealCountdown = $state(0);
+  let revealTimer: ReturnType<typeof setInterval> | null = null;
+  let revealing = $state(false);
+
+  function hidePassword() {
+    revealedPw = null;
+    revealCountdown = 0;
+    if (revealTimer) { clearInterval(revealTimer); revealTimer = null; }
+  }
+
+  async function toggleReveal() {
+    if (revealedPw !== null) { hidePassword(); return; }
+    if (revealing) return;
+    revealing = true;
+    try {
+      const pw = await api.getPassword(entry.id);
+      revealedPw = pw;
+      revealCountdown = 10;
+      revealTimer = setInterval(() => {
+        revealCountdown -= 1;
+        if (revealCountdown <= 0) hidePassword();
+      }, 1000);
+    } catch { /* vault locked mid-session, silently ignore */ }
+    finally { revealing = false; }
+  }
+
+  // Hide when the entry changes (user navigates to another entry).
+  $effect(() => { entry.id; hidePassword(); });
 </script>
 
 <article class="detail">
@@ -88,7 +119,20 @@
     <div class="field">
       <dt>密码</dt>
       <dd>
-        <span class="pw-mask">••••••••</span>
+        {#if revealedPw !== null}
+          <span class="pw-revealed" title="">{revealedPw}</span>
+          <span class="reveal-countdown">{revealCountdown}s</span>
+        {:else}
+          <span class="pw-mask">••••••••</span>
+        {/if}
+        <button
+          class="btn-reveal"
+          disabled={revealing}
+          onclick={toggleReveal}
+          title={revealedPw !== null ? '隐藏密码' : '显示密码（10 秒后自动隐藏）'}
+        >
+          {revealedPw !== null ? '隐藏' : revealing ? '…' : '👁 显示'}
+        </button>
         <button
           class={[
             'btn-copy-pw',
@@ -188,6 +232,23 @@
   .copy-inline.errored { color: #dc2626; }
   .copy-inline.busy { cursor: not-allowed; opacity: .6; }
   .pw-mask { letter-spacing: .15em; color: #374151; }
+  .pw-revealed {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: .95rem; color: #1e293b; word-break: break-all;
+    background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px;
+    padding: .15rem .5rem;
+  }
+  .reveal-countdown {
+    font-size: .75rem; color: #d97706; font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .btn-reveal {
+    padding: .3rem .75rem; border: 1px solid #cbd5e1;
+    border-radius: 6px; cursor: pointer; font-size: .82rem;
+    background: #f8f9fa; transition: background .1s, color .1s, border-color .1s;
+  }
+  .btn-reveal:hover { background: #e0e7ff; border-color: #2563eb; color: #2563eb; }
+  .btn-reveal:disabled { cursor: not-allowed; opacity: .6; }
   .btn-copy-pw {
     padding: .3rem .75rem; border: 1px solid #cbd5e1;
     border-radius: 6px; cursor: pointer; font-size: .82rem;
