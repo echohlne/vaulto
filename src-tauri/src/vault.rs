@@ -252,11 +252,23 @@ impl VaultSession {
         Ok(())
     }
 
+    /// Atomically persist the vault and keep a rolling backup.
+    /// Order: write tmp → copy current file to `.bak` → rename tmp over the file.
+    /// A crash at any point leaves either the old file or the new one intact,
+    /// and `.bak` always holds the previous ciphertext.
     fn persist(&self) {
         let file = VaultFileV1 { entries: self.entries.clone() };
         let plaintext = serde_json::to_vec(&file).expect("serialize entries");
         let blob = encode_blob(CURRENT_VERSION, &self.salt, &self.key, &plaintext);
-        fs::write(&self.path, &blob).expect("write vault file");
+
+        let tmp = self.path.with_extension("enc.tmp");
+        let bak = self.path.with_extension("enc.bak");
+
+        fs::write(&tmp, &blob).expect("write vault tmp file");
+        if self.path.exists() {
+            fs::copy(&self.path, &bak).expect("write vault backup");
+        }
+        fs::rename(&tmp, &self.path).expect("rename vault file");
     }
 }
 
@@ -301,7 +313,7 @@ pub fn change_password(old: &str, new: &str) -> Result<(), String> {
 
 fn change_password_at(path: &std::path::Path, old: &str, new: &str) -> Result<(), String> {
     let session = load_at(path, old)?;
-    let (new_salt, new_key) = {
+    let (mut new_salt, mut new_key) = {
         let salt = crypto::random_salt();
         let key = crypto::derive_key(new, &salt);
         (salt, key)
@@ -309,6 +321,8 @@ fn change_password_at(path: &std::path::Path, old: &str, new: &str) -> Result<()
     let plaintext = serde_json::to_vec(&VaultFileV1 { entries: session.entries.clone() })
         .map_err(|e| e.to_string())?;
     let blob = encode_blob(CURRENT_VERSION, &new_salt, &new_key, &plaintext);
+    new_salt.zeroize();
+    new_key.zeroize();
     // Write via temp file + rename so a crash never leaves a half-written vault.
     let tmp = path.with_extension("enc.tmp");
     fs::write(&tmp, &blob).map_err(|e| e.to_string())?;
@@ -586,5 +600,24 @@ mod tests {
         let path = tmp_path();
         create_at(&path, "correct").unwrap();
         assert!(change_password_at(&path, "wrong", "new").is_err());
+    }
+
+    #[test]
+    fn persist_creates_backup() {
+        let path = tmp_path();
+        create_at(&path, "pw").unwrap();
+        let mut session = load_at(&path, "pw").unwrap();
+        // First add: no previous file → no .bak yet after create, but
+        // after the second write the first version should be in .bak.
+        session.add(EntryInput {
+            title: "A".into(), username: "u".into(), password: "p".into(),
+            url: String::new(), notes: String::new(), tags: vec![],
+        });
+        // .bak should now exist and be a valid vault with 0 entries (the
+        // state before add was called — the create_at write).
+        let bak = path.with_extension("enc.bak");
+        assert!(bak.exists(), ".bak file must exist after second persist");
+        let bak_session = load_at(&bak, "pw").unwrap();
+        assert!(bak_session.entries.is_empty(), ".bak should hold the pre-add state");
     }
 }
