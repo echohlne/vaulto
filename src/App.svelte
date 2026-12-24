@@ -105,6 +105,10 @@
   async function unlock() {
     error = '';
     if (cooldown > 0) return;
+    if (!masterPassword.trim()) {
+      error = '请输入主密码';
+      return;
+    }
     try {
       await api.unlock(masterPassword);
       masterPassword = '';

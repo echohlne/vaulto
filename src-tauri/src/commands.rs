@@ -77,7 +77,7 @@ pub fn unlock(master_password: String, state: State<AppState>) -> Result<(), Str
             *lock = Some(session);
             Ok(())
         }
-        Err(e) => {
+        Err(_e) => {
             let mut fails = state.failed_unlocks.lock().unwrap();
             *fails += 1;
             if let Some(wait) = unlock_backoff(*fails) {
@@ -88,7 +88,7 @@ pub fn unlock(master_password: String, state: State<AppState>) -> Result<(), Str
                 ));
             }
             let remaining = MAX_FAILED_UNLOCKS - *fails;
-            Err(format!("主密码错误（剩余尝试次数：{remaining}）。{e}"))
+            Err(format!("主密码错误（剩余尝试次数：{remaining}）"))
         }
     }
 }
