@@ -182,7 +182,7 @@
       <button type="submit" class="btn-primary" disabled={saving}>
         {saving ? '保存中…' : '保存'}
       </button>
-      <button type="button" class="btn-secondary" onclick={onCancel}>取消</button>
+      <button type="button" class="btn-secondary" disabled={saving} onclick={onCancel}>取消</button>
     </div>
   </form>
 </article>

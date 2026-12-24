@@ -14,10 +14,11 @@
   } = $props();
 
   type CopyKey = 'password' | 'username';
-  let copyState = $state<Record<CopyKey, 'idle' | 'copied' | 'error'>>({
+  let copyState = $state<Record<CopyKey, 'idle' | 'copying' | 'copied' | 'error'>>({
     password: 'idle',
     username: 'idle',
   });
+
   let copyTimers: Partial<Record<CopyKey, ReturnType<typeof setTimeout>>> = {};
 
   function setCopy(key: CopyKey, s: 'copied' | 'error') {
@@ -27,6 +28,8 @@
   }
 
   async function copyPassword() {
+    if (copyState.password !== 'idle') return;
+    copyState.password = 'copying';
     try {
       await api.copyPassword(entry.id);
       setCopy('password', 'copied');
@@ -36,6 +39,8 @@
   }
 
   async function copyUsername() {
+    if (copyState.username !== 'idle') return;
+    copyState.username = 'copying';
     try {
       await api.copyUsername(entry.id);
       setCopy('username', 'copied');
@@ -68,7 +73,9 @@
               'copy-inline',
               copyState.username === 'copied' && 'copied',
               copyState.username === 'error' && 'errored',
+              copyState.username !== 'idle' && 'busy',
             ].filter(Boolean).join(' ')}
+            disabled={copyState.username !== 'idle'}
             onclick={copyUsername}
             title="复制用户名"
           >
@@ -88,9 +95,10 @@
             copyState.password === 'copied' && 'copied',
             copyState.password === 'error' && 'errored',
           ].filter(Boolean).join(' ')}
+          disabled={copyState.password !== 'idle'}
           onclick={copyPassword}
         >
-          {copyState.password === 'copied' ? '已复制 ✓' : copyState.password === 'error' ? '失败' : '复制密码'}
+          {copyState.password === 'copying' ? '复制中…' : copyState.password === 'copied' ? '已复制 ✓' : copyState.password === 'error' ? '失败' : '复制密码'}
         </button>
       </dd>
     </div>

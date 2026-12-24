@@ -58,8 +58,19 @@
     }
   }
 
+  let deleting = $state(false);
+  let actionError = $state(''); // inline banner for entry-level failures
+
+  /** Normalize invoke errors: strip 'Uncaught ' / 'Error: ' prefixes. */
+  function errMsg(e: unknown): string {
+    let s = e instanceof Error ? e.message : String(e);
+    s = s.replace(/^(Uncaught\s+)?(Error:\s*)?/i, '').trim();
+    return s || '操作失败';
+  }
+
   async function createVault() {
     error = '';
+    if (creating) return;
     if (masterPassword.length < 8) {
       error = '主密码至少 8 位';
       return;
@@ -73,6 +84,7 @@
       error = '两次输入的密码不一致';
       return;
     }
+    creating = true;
     try {
       await api.createVault(masterPassword);
       masterPassword = '';
@@ -80,7 +92,9 @@
       await refreshStatus();
       await loadEntries();
     } catch (e) {
-      error = String(e);
+      error = errMsg(e);
+    } finally {
+      creating = false;
     }
   }
 
@@ -102,21 +116,27 @@
 
   let createStrength = $derived(masterPassword ? checkPasswordStrength(masterPassword) : null);
 
+  let creating = $state(false);
+  let unlocking = $state(false);
+
   async function unlock() {
     error = '';
-    if (cooldown > 0) return;
+    if (cooldown > 0 || unlocking) return;
     if (!masterPassword.trim()) {
       error = '请输入主密码';
       return;
     }
+    unlocking = true;
     try {
       await api.unlock(masterPassword);
       masterPassword = '';
       await refreshStatus();
       await loadEntries();
     } catch (e) {
-      error = String(e);
+      error = errMsg(e);
       startCooldownPoll();
+    } finally {
+      unlocking = false;
     }
   }
 
@@ -156,14 +176,19 @@
   }
 
   async function deleteEntry() {
-    if (!selectedEntry) return;
+    if (!selectedEntry || deleting) return;
+    if (!confirm(`确认删除「${selectedEntry.title}」？此操作不可撤销。`)) return;
+    deleting = true;
+    actionError = '';
     try {
       await api.deleteEntry(selectedEntry.id);
       await loadEntries();
       selectedId = null;
       view = null;
     } catch (e) {
-      alert(String(e));
+      actionError = errMsg(e);
+    } finally {
+      deleting = false;
     }
   }
 
@@ -175,6 +200,7 @@
   async function submitChangePassword(e: SubmitEvent) {
     e.preventDefault();
     pwError = '';
+    if (!oldPw.trim()) { pwError = '请输入当前密码'; return; }
     if (!newPw) { pwError = '新密码不能为空'; return; }
     if (newPw.length < 8) { pwError = '新密码至少 8 位'; return; }
     const complexity = checkPasswordStrength(newPw);
@@ -186,7 +212,7 @@
       showSettings = false;
       oldPw = newPw = newPw2 = '';
     } catch (err) {
-      pwError = String(err);
+      pwError = errMsg(err);
     } finally {
       pwSaving = false;
     }
@@ -237,7 +263,7 @@
       <p class="subtitle">创建你的密码库</p>
       <form onsubmit={e => { e.preventDefault(); createVault(); }}>
         <input type="password" bind:value={masterPassword} bind:this={pwInput}
-          placeholder="设置主密码（至少 8 位）" />
+          placeholder="设置主密码（至少 8 位）" disabled={creating} />
         {#if createStrength}
           <div class="strength-bar">
             <span class="strength-label" style:color={createStrength.color}>{createStrength.label}</span>
@@ -248,8 +274,14 @@
           </div>
         {/if}
         <input type="password" bind:value={confirmPassword}
-          placeholder="再次输入主密码" />
-        <button type="submit">创建密码库</button>
+          placeholder="再次输入主密码" disabled={creating} />
+        <button type="submit" disabled={creating}>
+          {#if creating}
+            <span class="spinner" aria-hidden="true"></span>创建中…
+          {:else}
+            创建密码库
+          {/if}
+        </button>
       </form>
       {#if error}<p class="error">{error}</p>{/if}
     </div>
@@ -262,9 +294,15 @@
       <p class="subtitle">输入主密码解锁</p>
       <form onsubmit={e => { e.preventDefault(); unlock(); }}>
         <input type="password" bind:value={masterPassword} bind:this={pwInput}
-          placeholder="主密码" disabled={cooldown > 0} />
-        <button type="submit" disabled={cooldown > 0}>
-          {cooldown > 0 ? `请等待 ${cooldown} 秒…` : '解锁'}
+          placeholder="主密码" disabled={cooldown > 0 || unlocking} />
+        <button type="submit" disabled={cooldown > 0 || unlocking}>
+          {#if unlocking}
+            <span class="spinner" aria-hidden="true"></span>验证中…
+          {:else if cooldown > 0}
+            请等待 {cooldown} 秒…
+          {:else}
+            解锁
+          {/if}
         </button>
       </form>
       {#if error}<p class="error">{error}</p>{/if}
@@ -290,6 +328,12 @@
       />
 
       <main class="right-panel">
+        {#if actionError}
+          <div class="action-error-banner">
+            <span>{actionError}</span>
+            <button class="banner-close" onclick={() => (actionError = '')}>✕</button>
+          </div>
+        {/if}
         {#if view === 'detail' && selectedEntry}
           <EntryDetail
             entry={selectedEntry}
@@ -323,22 +367,23 @@
       <form onsubmit={submitChangePassword}>
         <label>
           <span>当前密码</span>
-          <input type="password" bind:value={oldPw} placeholder="当前主密码" />
+          <input type="password" bind:value={oldPw} placeholder="当前主密码" disabled={pwSaving} />
         </label>
         <label>
           <span>新密码</span>
-          <input type="password" bind:value={newPw} placeholder="新主密码" />
+          <input type="password" bind:value={newPw} placeholder="新主密码" disabled={pwSaving} />
         </label>
         <label>
           <span>确认新密码</span>
-          <input type="password" bind:value={newPw2} placeholder="再次输入新密码" />
+          <input type="password" bind:value={newPw2} placeholder="再次输入新密码" disabled={pwSaving} />
         </label>
         {#if pwError}<p class="error">{pwError}</p>{/if}
         <div class="modal-actions">
           <button type="submit" class="btn-primary" disabled={pwSaving}>
-            {pwSaving ? '保存中…' : '保存'}
+            {#if pwSaving}<span class="spinner spinner-dark" aria-hidden="true"></span>加密重写中…{:else}保存{/if}
           </button>
-          <button type="button" class="btn-secondary" onclick={() => (showSettings = false)}>取消</button>
+          <button type="button" class="btn-secondary" disabled={pwSaving}
+            onclick={() => (showSettings = false)}>取消</button>
         </div>
       </form>
     </div>
@@ -379,6 +424,33 @@
   }
   .auth-card button:hover { background: #1d4ed8; }
   .error { color: #dc2626; font-size: .85rem; margin: 0; }
+
+  /* Inline banner for entry-level failures (replaces alert()) */
+  .action-error-banner {
+    position: absolute; top: .6rem; left: 50%; transform: translateX(-50%);
+    background: #fee2e2; color: #991b1b;
+    border: 1px solid #fca5a5; border-radius: 6px;
+    padding: .35rem .5rem .35rem .8rem;
+    display: flex; align-items: center; gap: .5rem;
+    font-size: .82rem; z-index: 50; max-width: 80%;
+  }
+  .banner-close {
+    background: none; border: none; cursor: pointer;
+    color: #991b1b; font-size: .8rem; padding: 0 .2rem;
+  }
+
+  /* Loading spinner shared by busy buttons */
+  .spinner {
+    display: inline-block; width: .8rem; height: .8rem;
+    border: 2px solid rgba(255,255,255,.45); border-top-color: #fff;
+    border-radius: 50%;
+    animation: spin .7s linear infinite;
+    vertical-align: -2px; margin-right: .3rem;
+  }
+  .spinner-dark {
+    border-color: rgba(255,255,255,.4); border-top-color: #fff;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
 
   /* Password strength bar */
   .strength-bar {
