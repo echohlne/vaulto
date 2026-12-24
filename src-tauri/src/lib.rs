@@ -22,6 +22,7 @@ pub fn run() {
             failed_unlocks: Mutex::new(0),
             unlock_locked_until: Mutex::new(None),
             unfocused_since: Mutex::new(None),
+            clip_secret: Mutex::new(None),
         })
         .setup(|app| {
             let handle = app.handle().clone();
@@ -53,6 +54,8 @@ pub fn run() {
                         let mut session = state.session.lock().unwrap();
                         if session.is_some() {
                             *session = None;
+                            drop(session);
+                            commands::clear_clipboard_guard(&state);
                             let _ = handle.emit("vault-auto-locked", ());
                         }
                     }

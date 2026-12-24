@@ -25,13 +25,22 @@
         )
   );
 
-  function favicon(url: string): string {
-    try {
-      const host = new URL(url.startsWith('http') ? url : 'https://' + url).hostname;
-      return `https://www.google.com/s2/favicons?sz=16&domain=${host}`;
-    } catch {
-      return '';
+  /** Deterministic hue from a string — same title always gets same colour. */
+  function titleHue(title: string): number {
+    let h = 0;
+    for (let i = 0; i < title.length; i++) {
+      h = (h * 31 + title.charCodeAt(i)) & 0xffff;
     }
+    return h % 360;
+  }
+
+  function avatarStyle(title: string): string {
+    const hue = titleHue(title);
+    return `background: hsl(${hue},55%,88%); color: hsl(${hue},45%,32%);`;
+  }
+
+  function initial(title: string): string {
+    return (title.trim()[0] ?? '?').toUpperCase();
   }
 </script>
 
@@ -55,11 +64,9 @@
         tabindex="0"
         onkeydown={e => e.key === 'Enter' && onSelect(entry.id)}
       >
-        {#if entry.url}
-          <img class="favicon" src={favicon(entry.url)} alt="" aria-hidden="true" />
-        {:else}
-          <span class="favicon-placeholder">🔑</span>
-        {/if}
+        <span class="avatar" style={avatarStyle(entry.title)} aria-hidden="true">
+          {initial(entry.title)}
+        </span>
         <div class="entry-text">
           <span class="entry-title">{entry.title || '(无标题)'}</span>
           <span class="entry-user">{entry.username || ''}</span>
@@ -107,8 +114,13 @@
     background: #e0e7ff;
     border-left-color: #2563eb;
   }
-  .favicon { width: 16px; height: 16px; flex-shrink: 0; }
-  .favicon-placeholder { font-size: .9rem; flex-shrink: 0; }
+  .avatar {
+    width: 24px; height: 24px; flex-shrink: 0;
+    border-radius: 6px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: .72rem; font-weight: 700;
+    user-select: none;
+  }
   .entry-text {
     display: flex; flex-direction: column;
     min-width: 0;

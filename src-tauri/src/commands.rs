@@ -1,6 +1,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::State;
+use zeroize::Zeroize;
 
 use crate::entry::{EntryInput, EntryMeta};
 use crate::generator::GenerateOptions;
@@ -15,6 +16,9 @@ pub struct AppState {
     pub unlock_locked_until: Mutex<Option<Instant>>,
     /// Set when the main window loses focus; drives the unfocus auto-lock.
     pub unfocused_since: Mutex<Option<Instant>>,
+    /// The password most recently placed on the clipboard, so lock can clear
+    /// the clipboard only if the user hasn't copied something else since.
+    pub clip_secret: Mutex<Option<String>>,
 }
 
 const MAX_FAILED_UNLOCKS: u32 = 5;
@@ -109,11 +113,32 @@ fn remaining_cooldown(state: &State<AppState>) -> Option<u64> {
 
 #[tauri::command]
 pub fn lock(state: State<AppState>) -> Result<(), String> {
-    let mut lock = state.session.lock().unwrap();
-    *lock = None; // Drop triggers zeroize on the key.
+    {
+        let mut lock = state.session.lock().unwrap();
+        *lock = None; // Drop triggers zeroize on the key.
+    }
+    clear_clipboard_guard(&state);
     // Manual lock does not clear the failure counter: an attacker who fails
     // 4 times cannot reset the throttle by calling lock().
     Ok(())
+}
+
+/// On lock, wipe the clipboard only if it still holds the password we copied.
+/// If the user has copied anything else in the meantime, leave it alone.
+/// Called from both the manual `lock` command and the background auto-lock.
+pub fn clear_clipboard_guard(state: &AppState) {
+    let secret = state.clip_secret.lock().unwrap().take();
+    let Some(mut secret) = secret else { return };
+    std::thread::spawn(move || {
+        if let Ok(mut cb) = arboard::Clipboard::new() {
+            if let Ok(current) = cb.get_text() {
+                if current == secret {
+                    let _ = cb.set_text("");
+                }
+            }
+        }
+        secret.zeroize();
+    });
 }
 
 /// Put text on the system clipboard via arboard (WebView clipboard API is
@@ -220,7 +245,10 @@ pub fn copy_password(entry_id: String, state: State<AppState>) -> Result<(), Str
     let password = session.password_of(&entry_id)?;
     drop(lock);
 
-    set_clipboard(password)?;
+    set_clipboard(password.clone())?;
+
+    // Remember what we placed so lock can conditionally clear it.
+    *state.clip_secret.lock().unwrap() = Some(password);
 
     // Clear clipboard after 30 seconds in a background thread.
     std::thread::spawn(move || {
