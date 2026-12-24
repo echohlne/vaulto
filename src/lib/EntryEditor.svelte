@@ -12,15 +12,24 @@
     onCancel: () => void;
   } = $props();
 
-  let title = $state(entry?.title ?? '');
-  let username = $state(entry?.username ?? '');
+  let title = $state('');
+  let username = $state('');
   let password = $state('');
-  let url = $state(entry?.url ?? '');
-  let notes = $state(entry?.notes ?? '');
+  let url = $state('');
+  let notes = $state('');
   let showPw = $state(false);
   let showGen = $state(false);
   let error = $state('');
   let saving = $state(false);
+
+  // Populate fields when entry prop is set (new entry = null → empty form).
+  $effect(() => {
+    title    = entry?.title    ?? '';
+    username = entry?.username ?? '';
+    url      = entry?.url      ?? '';
+    notes    = entry?.notes    ?? '';
+    password = '';
+  });
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();

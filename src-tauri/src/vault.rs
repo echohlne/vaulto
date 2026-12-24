@@ -74,7 +74,7 @@ fn load_at(path: &std::path::Path, master_password: &str) -> Result<VaultSession
 
     let salt: [u8; crypto::SALT_LEN] = salt.try_into().map_err(|_| "bad salt".to_string())?;
 
-    let mut session = VaultSession { key, salt, entries, path: path.to_path_buf() };
+    let session = VaultSession { key, salt, entries, path: path.to_path_buf() };
 
     // Rewrite legacy files in the current versioned format on first load.
     if version != CURRENT_VERSION {

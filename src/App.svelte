@@ -13,6 +13,13 @@
   let error = $state('');
   let cooldown = $state(0); // seconds remaining in unlock throttle
   let cooldownTimer: ReturnType<typeof setInterval> | null = null;
+  let pwInput = $state<HTMLInputElement | null>(null);
+
+  $effect(() => {
+    if ((status === 'Uninitialized' || status === 'Locked') && pwInput && cooldown === 0) {
+      pwInput.focus();
+    }
+  });
 
   function startCooldownPoll() {
     if (cooldownTimer) return;
@@ -161,7 +168,8 @@
       <h1>Vaulto</h1>
       <p class="subtitle">创建你的密码库</p>
       <form onsubmit={e => { e.preventDefault(); createVault(); }}>
-        <input type="password" bind:value={masterPassword} placeholder="设置主密码" autofocus />
+        <input type="password" bind:value={masterPassword} bind:this={pwInput}
+          placeholder="设置主密码" />
         <button type="submit">创建密码库</button>
       </form>
       {#if error}<p class="error">{error}</p>{/if}
@@ -174,8 +182,8 @@
       <h1>Vaulto</h1>
       <p class="subtitle">输入主密码解锁</p>
       <form onsubmit={e => { e.preventDefault(); unlock(); }}>
-        <input type="password" bind:value={masterPassword} placeholder="主密码"
-          autofocus disabled={cooldown > 0} />
+        <input type="password" bind:value={masterPassword} bind:this={pwInput}
+          placeholder="主密码" disabled={cooldown > 0} />
         <button type="submit" disabled={cooldown > 0}>
           {cooldown > 0 ? `请等待 ${cooldown} 秒…` : '解锁'}
         </button>

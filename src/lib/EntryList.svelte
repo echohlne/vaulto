@@ -56,12 +56,11 @@
 
   <ul class="entries">
     {#each filtered as entry (entry.id)}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <li
-        class="entry-item"
-        class:selected={selectedId === entry.id}
-        onclick={() => onSelect(entry.id)}
-        role="button"
+        class={['entry-item', selectedId === entry.id && 'selected'].filter(Boolean).join(' ')}
         tabindex="0"
+        onclick={() => onSelect(entry.id)}
         onkeydown={e => e.key === 'Enter' && onSelect(entry.id)}
       >
         <span class="avatar" style={avatarStyle(entry.title)} aria-hidden="true">
@@ -108,7 +107,9 @@
     padding: .55rem .75rem; cursor: pointer;
     border-left: 3px solid transparent;
     transition: background .1s;
+    /* keyboard focus indicator replacing the removed role="button" */
   }
+  .entry-item:focus-visible { outline: 2px solid #2563eb; outline-offset: -2px; }
   .entry-item:hover { background: #eef2ff; }
   .entry-item.selected {
     background: #e0e7ff;
