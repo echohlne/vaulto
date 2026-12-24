@@ -248,10 +248,13 @@
   $effect(() => {
     if (status !== 'Unlocked') return;
     function handleKeydown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement;
+      const inEditable = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || (target as HTMLElement).isContentEditable;
       if (e.ctrlKey && (e.key === 'f' || e.key === 'F' || e.key === 'k' || e.key === 'K')) {
         e.preventDefault();
         focusSearchTrigger += 1;
       } else if (e.ctrlKey && (e.key === 'n' || e.key === 'N')) {
+        if (inEditable) return;
         e.preventDefault();
         openNew();
       } else if (e.key === 'Escape') {
@@ -293,8 +296,11 @@
 {:else if status === 'Uninitialized'}
   <div class="center-screen">
     <div class="auth-card">
-      <h1>Vaulto</h1>
-      <p class="subtitle">创建你的密码库</p>
+      <div class="auth-brand">
+        <div class="auth-logo-ring">🔐</div>
+        <h1 class="auth-title">Vaulto</h1>
+        <p class="auth-subtitle">创建你的本地加密密码库</p>
+      </div>
       <form onsubmit={e => { e.preventDefault(); createVault(); }}>
         <input type="password" bind:value={masterPassword} bind:this={pwInput}
           placeholder="设置主密码（至少 8 位）" disabled={creating} />
@@ -310,11 +316,7 @@
         <input type="password" bind:value={confirmPassword}
           placeholder="再次输入主密码" disabled={creating} />
         <button type="submit" disabled={creating}>
-          {#if creating}
-            <span class="spinner" aria-hidden="true"></span>创建中…
-          {:else}
-            创建密码库
-          {/if}
+          {#if creating}<span class="spinner" aria-hidden="true"></span>创建中…{:else}创建密码库{/if}
         </button>
       </form>
       {#if error}<p class="error">{error}</p>{/if}
@@ -324,8 +326,11 @@
 {:else if status === 'Locked'}
   <div class="center-screen">
     <div class="auth-card">
-      <h1>Vaulto</h1>
-      <p class="subtitle">输入主密码解锁</p>
+      <div class="auth-brand">
+        <div class="auth-logo-ring">🔐</div>
+        <h1 class="auth-title">Vaulto</h1>
+        <p class="auth-subtitle">输入主密码以解锁</p>
+      </div>
       <form onsubmit={e => { e.preventDefault(); unlock(); }}>
         <input type="password" bind:value={masterPassword} bind:this={pwInput}
           placeholder="主密码" disabled={cooldown > 0 || unlocking} />
@@ -455,39 +460,68 @@
     font-size: .9rem;
   }
 
-  /* Auth screens */
+  /* Auth screens — full-page dark background */
   .center-screen {
     display: flex; align-items: center; justify-content: center;
     min-height: 100vh;
+    background: linear-gradient(135deg, #0f172a 0%, #1e293b 60%, #0f2444 100%);
   }
+
   .auth-card {
-    background: var(--panel); border: 1px solid var(--line);
-    border-radius: 10px; padding: 2.5rem 2rem;
-    width: 22rem; display: flex; flex-direction: column; gap: .8rem;
-    box-shadow: var(--shadow);
+    background: rgba(255, 255, 255, .97);
+    border: none;
+    border-radius: 16px;
+    padding: 2.75rem 2.25rem 2.25rem;
+    width: 23rem;
+    display: flex; flex-direction: column; gap: 1rem;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, .45), 0 0 0 1px rgba(255,255,255,.06);
   }
-  .auth-card h1 { margin: 0; font-size: 1.5rem; }
-  .subtitle { margin: 0; color: var(--ink-soft); font-size: .9rem; }
-  .auth-card form { display: flex; flex-direction: column; gap: .6rem; }
+
+  /* Brand mark above the form */
+  .auth-brand {
+    display: flex; flex-direction: column; align-items: center; gap: .55rem;
+    margin-bottom: .25rem;
+  }
+  .auth-logo-ring {
+    width: 56px; height: 56px; border-radius: 16px;
+    background: linear-gradient(135deg, #2563eb, #1e3a8a);
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 4px 16px rgba(37, 99, 235, .45);
+    font-size: 1.75rem;
+  }
+  .auth-title {
+    margin: 0; font-size: 1.45rem; font-weight: 700;
+    color: #0f172a; letter-spacing: -.02em;
+  }
+  .auth-subtitle {
+    margin: 0; color: #64748b; font-size: .88rem; text-align: center;
+  }
+
+  .auth-card form { display: flex; flex-direction: column; gap: .65rem; }
   .auth-card input {
-    padding: .42rem .6rem; border: 1px solid #cbd5e1;
-    border-radius: var(--radius); font-size: .9rem; outline: none;
-    background: var(--panel); color: var(--ink);
-    transition: border-color .1s, box-shadow .1s;
+    padding: .6rem .75rem; border: 1.5px solid #e2e8f0;
+    border-radius: 8px; font-size: .95rem; outline: none;
+    background: #f8fafc; color: #0f172a;
+    transition: border-color .15s, box-shadow .15s, background .15s;
   }
   .auth-card input:focus {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 2px rgba(37, 99, 235, .18);
+    border-color: #2563eb; background: #fff;
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, .15);
   }
-  .auth-card button {
-    padding: .42rem .95rem; background: var(--accent); color: #fff;
-    border: none; border-radius: var(--radius); cursor: pointer; font-size: .9rem;
-    transition: background .1s;
+  .auth-card input:disabled { opacity: .55; cursor: not-allowed; }
+  .auth-card button[type=submit] {
+    margin-top: .25rem;
+    padding: .65rem .95rem;
+    background: linear-gradient(135deg, #2563eb, #1d4ed8);
+    color: #fff; border: none; border-radius: 8px; cursor: pointer;
+    font-size: .95rem; font-weight: 600; letter-spacing: .01em;
+    box-shadow: 0 2px 10px rgba(37, 99, 235, .35);
+    transition: opacity .15s, box-shadow .15s;
   }
-  .auth-card button:hover { background: var(--accent-ink); }
-  .auth-card button:disabled { background: #93c5fd; cursor: not-allowed; opacity: .6; }
-  .auth-card button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .error { color: var(--danger); font-size: .85rem; margin: 0; }
+  .auth-card button[type=submit]:hover { opacity: .93; box-shadow: 0 4px 16px rgba(37, 99, 235, .45); }
+  .auth-card button[type=submit]:disabled { opacity: .55; cursor: not-allowed; box-shadow: none; }
+  .auth-card button[type=submit]:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
+  .error { color: #dc2626; font-size: .82rem; margin: 0; }
 
   /* Inline banner for entry-level failures (replaces alert()) */
   .action-error-banner {

@@ -48,7 +48,7 @@
       <p class="state-msg">暂无记录</p>
     {:else}
       <ul class="log-list">
-        {#each logs as log (log.ts + log.action)}
+        {#each logs as log, i (log.ts + log.action + i)}
           <li class="log-row">
             <span class="log-ts">{log.ts}</span>
             <span class="log-action">{actionLabel(log.action)}</span>
