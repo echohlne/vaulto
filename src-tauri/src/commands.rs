@@ -13,6 +13,8 @@ pub struct AppState {
     /// Unlock throttling: consecutive failed attempts and the enforced cooldown.
     pub failed_unlocks: Mutex<u32>,
     pub unlock_locked_until: Mutex<Option<Instant>>,
+    /// Set when the main window loses focus; drives the unfocus auto-lock.
+    pub unfocused_since: Mutex<Option<Instant>>,
 }
 
 const MAX_FAILED_UNLOCKS: u32 = 5;
@@ -59,14 +61,8 @@ pub fn create_vault(master_password: String, _state: State<AppState>) -> Result<
 #[tauri::command]
 pub fn unlock(master_password: String, state: State<AppState>) -> Result<(), String> {
     // Cooldown check first — wrong-password attempts are also throttled.
-    {
-        let until = state.unlock_locked_until.lock().unwrap();
-        if let Some(t) = *until {
-            let now = Instant::now();
-            if now < t {
-                return Err(format!("尝试次数过多，请 {} 秒后再试", (t - now).as_secs() + 1));
-            }
-        }
+    if let Some(wait) = remaining_cooldown(&state) {
+        return Err(format!("尝试次数过多，请 {wait} 秒后再试"));
     }
 
     match crate::vault::load(&master_password) {
@@ -90,6 +86,24 @@ pub fn unlock(master_password: String, state: State<AppState>) -> Result<(), Str
             let remaining = MAX_FAILED_UNLOCKS - *fails;
             Err(format!("主密码错误（剩余尝试次数：{remaining}）。{e}"))
         }
+    }
+}
+
+/// Seconds remaining in the unlock cooldown (0 = none). The frontend polls
+/// this once per second on the locked screen to render a countdown.
+#[tauri::command]
+pub fn unlock_cooldown(state: State<AppState>) -> u64 {
+    remaining_cooldown(&state).unwrap_or(0)
+}
+
+fn remaining_cooldown(state: &State<AppState>) -> Option<u64> {
+    let until = state.unlock_locked_until.lock().unwrap();
+    let t = (*until)?;
+    let now = Instant::now();
+    if now < t {
+        Some((t - now).as_secs() + 1)
+    } else {
+        None
     }
 }
 

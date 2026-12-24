@@ -11,6 +11,19 @@
   let status = $state<VaultStatus>('Loading');
   let masterPassword = $state('');
   let error = $state('');
+  let cooldown = $state(0); // seconds remaining in unlock throttle
+  let cooldownTimer: ReturnType<typeof setInterval> | null = null;
+
+  function startCooldownPoll() {
+    if (cooldownTimer) return;
+    cooldownTimer = setInterval(async () => {
+      cooldown = await api.unlockCooldown();
+      if (cooldown === 0 && cooldownTimer) {
+        clearInterval(cooldownTimer);
+        cooldownTimer = null;
+      }
+    }, 1000);
+  }
 
   let entries = $state<EntryMeta[]>([]);
   let selectedId = $state<string | null>(null);
@@ -45,6 +58,7 @@
 
   async function unlock() {
     error = '';
+    if (cooldown > 0) return;
     try {
       await api.unlock(masterPassword);
       masterPassword = '';
@@ -52,6 +66,7 @@
       await loadEntries();
     } catch (e) {
       error = String(e);
+      startCooldownPoll();
     }
   }
 
@@ -107,6 +122,21 @@
   });
 
   $effect(() => {
+    if (status === 'Locked') {
+      api.unlockCooldown().then(c => {
+        cooldown = c;
+        if (c > 0) startCooldownPoll();
+      });
+    }
+  });
+
+  $effect(() => {
+    return () => {
+      if (cooldownTimer) clearInterval(cooldownTimer);
+    };
+  });
+
+  $effect(() => {
     if (status === 'Unlocked') loadEntries();
   });
 
@@ -144,8 +174,11 @@
       <h1>Vaulto</h1>
       <p class="subtitle">输入主密码解锁</p>
       <form onsubmit={e => { e.preventDefault(); unlock(); }}>
-        <input type="password" bind:value={masterPassword} placeholder="主密码" autofocus />
-        <button type="submit">解锁</button>
+        <input type="password" bind:value={masterPassword} placeholder="主密码"
+          autofocus disabled={cooldown > 0} />
+        <button type="submit" disabled={cooldown > 0}>
+          {cooldown > 0 ? `请等待 ${cooldown} 秒…` : '解锁'}
+        </button>
       </form>
       {#if error}<p class="error">{error}</p>{/if}
     </div>

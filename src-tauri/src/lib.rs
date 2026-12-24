@@ -8,7 +8,10 @@ mod vault;
 use commands::AppState;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Manager, WindowEvent};
+
+/// How long the window must stay unfocused before the vault is locked.
+const UNFOCUS_LOCK_AFTER: Duration = Duration::from_secs(120);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -18,15 +21,35 @@ pub fn run() {
             last_active: Mutex::new(Instant::now()),
             failed_unlocks: Mutex::new(0),
             unlock_locked_until: Mutex::new(None),
+            unfocused_since: Mutex::new(None),
         })
         .setup(|app| {
             let handle = app.handle().clone();
+
+            // Background thread: inactivity auto-lock (5 min) and
+            // unfocus auto-lock (2 min). Runs every 15 seconds.
             std::thread::spawn(move || {
                 loop {
-                    std::thread::sleep(Duration::from_secs(30));
+                    std::thread::sleep(Duration::from_secs(15));
                     let state = handle.state::<AppState>();
-                    let elapsed = state.last_active.lock().unwrap().elapsed();
-                    if elapsed > Duration::from_secs(300) {
+
+                    let should_lock = {
+                        // Inactivity check
+                        let idle = state.last_active.lock().unwrap().elapsed()
+                            > Duration::from_secs(300);
+
+                        // Unfocus check
+                        let unfocus = state
+                            .unfocused_since
+                            .lock()
+                            .unwrap()
+                            .map(|t| t.elapsed() > UNFOCUS_LOCK_AFTER)
+                            .unwrap_or(false);
+
+                        idle || unfocus
+                    };
+
+                    if should_lock {
                         let mut session = state.session.lock().unwrap();
                         if session.is_some() {
                             *session = None;
@@ -35,12 +58,28 @@ pub fn run() {
                     }
                 }
             });
+
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::Focused(focused) = event {
+                let state = window.state::<AppState>();
+                let mut unfocused_since = state.unfocused_since.lock().unwrap();
+                if *focused {
+                    *unfocused_since = None;
+                } else {
+                    // Record when focus was lost (only if not already tracking).
+                    if unfocused_since.is_none() {
+                        *unfocused_since = Some(Instant::now());
+                    }
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::vault_status,
             commands::create_vault,
             commands::unlock,
+            commands::unlock_cooldown,
             commands::lock,
             commands::list_entries,
             commands::get_password,

@@ -26,6 +26,8 @@ export const api = {
     invoke("create_vault", { masterPassword }),
   unlock: (masterPassword: string): Promise<void> =>
     invoke("unlock", { masterPassword }),
+  unlockCooldown: (): Promise<number> =>
+    invoke("unlock_cooldown"),
   lock: (): Promise<void> => invoke("lock"),
   listEntries: (): Promise<EntryMeta[]> => invoke("list_entries"),
   getPassword: (entryId: string): Promise<string> =>
