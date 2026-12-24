@@ -63,6 +63,9 @@ pub fn run() {
 
                     if should_lock {
                         let mut session = state.session.lock().unwrap();
+                        if let Some(s) = session.as_mut() {
+                            s.log_event("auto_locked", "自动锁定");
+                        }
                         if session.is_some() {
                             *session = None;
                             drop(session);
@@ -96,6 +99,7 @@ pub fn run() {
             commands::unlock_cooldown,
             commands::lock,
             commands::list_entries,
+            commands::list_audit_logs,
             commands::get_password,
             commands::add_entry,
             commands::update_entry,

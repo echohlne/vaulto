@@ -5,7 +5,7 @@ use zeroize::Zeroize;
 
 use crate::entry::{EntryInput, EntryMeta};
 use crate::generator::GenerateOptions;
-use crate::vault::VaultSession;
+use crate::vault::{AuditEvent, VaultSession};
 
 pub struct AppState {
     pub session: Mutex<Option<VaultSession>>,
@@ -70,9 +70,10 @@ pub fn unlock(master_password: String, state: State<AppState>) -> Result<(), Str
     }
 
     match crate::vault::load(&master_password) {
-        Ok(session) => {
+        Ok(mut session) => {
             *state.failed_unlocks.lock().unwrap() = 0;
             *state.unlock_locked_until.lock().unwrap() = None;
+            session.log_event("unlocked", "解锁金库");
             let mut lock = state.session.lock().unwrap();
             *lock = Some(session);
             Ok(())
@@ -115,6 +116,9 @@ fn remaining_cooldown(state: &State<AppState>) -> Option<u64> {
 pub fn lock(state: State<AppState>) -> Result<(), String> {
     {
         let mut lock = state.session.lock().unwrap();
+        if let Some(session) = lock.as_mut() {
+            session.log_event("locked", "手动锁定");
+        }
         *lock = None; // Drop triggers zeroize on the key.
     }
     clear_clipboard_guard(&state);
@@ -151,11 +155,21 @@ fn set_clipboard(text: String) -> Result<(), String> {
 #[tauri::command]
 pub fn copy_username(entry_id: String, state: State<AppState>) -> Result<(), String> {
     touch(&state);
-    let lock = state.session.lock().unwrap();
-    let session = lock.as_ref().ok_or("vault is locked")?;
-    let username = session.username_of(&entry_id)?;
-    drop(lock);
-    set_clipboard(username)
+    let (username, title) = {
+        let lock = state.session.lock().unwrap();
+        let session = lock.as_ref().ok_or("vault is locked")?;
+        let username = session.username_of(&entry_id)?;
+        let title = session.title_of(&entry_id)?;
+        (username, title)
+    };
+    set_clipboard(username)?;
+    {
+        let mut lock = state.session.lock().unwrap();
+        if let Some(session) = lock.as_mut() {
+            session.log_event("username_copied", &format!("复制用户名：{title}"));
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -164,6 +178,15 @@ pub fn list_entries(state: State<AppState>) -> Result<Vec<EntryMeta>, String> {
     let lock = state.session.lock().unwrap();
     let session = lock.as_ref().ok_or("vault is locked")?;
     Ok(session.metas())
+}
+
+/// Return the encrypted audit log (decrypted in-session, never persisted plaintext).
+#[tauri::command]
+pub fn list_audit_logs(state: State<AppState>) -> Result<Vec<AuditEvent>, String> {
+    touch(&state);
+    let lock = state.session.lock().unwrap();
+    let session = lock.as_ref().ok_or("vault is locked")?;
+    Ok(session.logs())
 }
 
 #[tauri::command]
@@ -276,15 +299,25 @@ pub fn generate_password(opts: GenerateOptions) -> Result<String, String> {
 #[tauri::command]
 pub fn copy_password(entry_id: String, state: State<AppState>) -> Result<(), String> {
     touch(&state);
-    let lock = state.session.lock().unwrap();
-    let session = lock.as_ref().ok_or("vault is locked")?;
-    let password = session.password_of(&entry_id)?;
-    drop(lock);
+    let (password, title) = {
+        let lock = state.session.lock().unwrap();
+        let session = lock.as_ref().ok_or("vault is locked")?;
+        let password = session.password_of(&entry_id)?;
+        let title = session.title_of(&entry_id)?;
+        (password, title)
+    };
 
     set_clipboard(password.clone())?;
 
     // Remember what we placed so lock can conditionally clear it.
     *state.clip_secret.lock().unwrap() = Some(password);
+
+    {
+        let mut lock = state.session.lock().unwrap();
+        if let Some(session) = lock.as_mut() {
+            session.log_event("password_copied", &format!("复制密码：{title}"));
+        }
+    }
 
     // Clear clipboard after 30 seconds in a background thread.
     std::thread::spawn(move || {

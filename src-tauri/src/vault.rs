@@ -5,10 +5,11 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::crypto;
+pub use crate::entry::AuditEvent;
 use crate::entry::Entry;
 
 /// On-disk format v1: [0x01][salt 16B][nonce 12B][ciphertext+tag]
-/// Plaintext inside ciphertext: JSON of VaultFileV1 { entries: [...] }
+/// Plaintext inside ciphertext: JSON of VaultFileV1 { entries: [...], logs: [...] }
 ///
 /// Version byte is always the first byte. Adding a new format means:
 ///   1. Bump CURRENT_VERSION.
@@ -17,9 +18,14 @@ use crate::entry::Entry;
 ///   4. `persist` always writes CURRENT_VERSION.
 const CURRENT_VERSION: u8 = 1;
 
+/// Maximum number of audit events retained in the vault file.
+const MAX_AUDIT_EVENTS: usize = 500;
+
 #[derive(Debug, Serialize, Deserialize)]
 struct VaultFileV1 {
     entries: Vec<Entry>,
+    #[serde(default)]
+    logs: Vec<AuditEvent>,
 }
 
 // VaultSession intentionally does not derive Debug to prevent key material
@@ -28,6 +34,7 @@ pub struct VaultSession {
     key: [u8; crypto::KEY_LEN],
     salt: [u8; crypto::SALT_LEN],
     entries: Vec<Entry>,
+    pub logs: Vec<AuditEvent>,
     path: PathBuf,
 }
 
@@ -57,7 +64,12 @@ fn create_at(path: &std::path::Path, master_password: &str) -> Result<(), String
     }
     let salt = crypto::random_salt();
     let mut key = crypto::derive_key(master_password, &salt);
-    let plaintext = serde_json::to_vec(&VaultFileV1 { entries: Vec::new() })
+    let event = AuditEvent {
+        ts: now_iso(),
+        action: "vault_created".into(),
+        detail: "创建金库".into(),
+    };
+    let plaintext = serde_json::to_vec(&VaultFileV1 { entries: Vec::new(), logs: vec![event] })
         .map_err(|e| e.to_string())?;
     let blob = encode_blob(CURRENT_VERSION, &salt, &key, &plaintext);
     key.zeroize();
@@ -72,11 +84,11 @@ pub fn load(master_password: &str) -> Result<VaultSession, String> {
 fn load_at(path: &std::path::Path, master_password: &str) -> Result<VaultSession, String> {
     let blob = fs::read(path).map_err(|e| e.to_string())?;
 
-    let (version, entries, salt, key) = decode_any(master_password, &blob)?;
+    let (version, entries, logs, salt, key) = decode_any(master_password, &blob)?;
 
     let salt: [u8; crypto::SALT_LEN] = salt.try_into().map_err(|_| "bad salt".to_string())?;
 
-    let session = VaultSession { key, salt, entries, path: path.to_path_buf() };
+    let session = VaultSession { key, salt, entries, logs, path: path.to_path_buf() };
 
     // Rewrite legacy files in the current versioned format on first load.
     if version != CURRENT_VERSION {
@@ -92,7 +104,7 @@ fn load_at(path: &std::path::Path, master_password: &str) -> Result<VaultSession
 fn decode_any(
     master_password: &str,
     blob: &[u8],
-) -> Result<(u8, Vec<Entry>, Vec<u8>, [u8; crypto::KEY_LEN]), String> {
+) -> Result<(u8, Vec<Entry>, Vec<AuditEvent>, Vec<u8>, [u8; crypto::KEY_LEN]), String> {
     // Minimum versioned blob: 1 + 16 + 12 + 16 (GCM tag)
     if blob.len() >= 1 + crypto::SALT_LEN + crypto::NONCE_LEN + 16 {
         let version = blob[0];
@@ -105,8 +117,8 @@ fn decode_any(
         let ciphertext = &rest[crypto::SALT_LEN + crypto::NONCE_LEN..];
         let key = crypto::derive_key(master_password, salt);
         if let Ok(plaintext) = crypto::decrypt(&key, &nonce, ciphertext) {
-            if let Ok(entries) = migrate_plaintext(version, &plaintext) {
-                return Ok((version, entries, salt.to_vec(), key));
+            if let Ok((entries, logs)) = migrate_plaintext(version, &plaintext) {
+                return Ok((version, entries, logs, salt.to_vec(), key));
             }
         }
         // Fall through to legacy parse — the "version" byte may just be the
@@ -124,7 +136,7 @@ fn decode_any(
         let key = crypto::derive_key(master_password, salt);
         let plaintext = crypto::decrypt(&key, &nonce, ciphertext)?;
         let entries = parse_legacy_plaintext(&plaintext)?;
-        return Ok((0, entries, salt.to_vec(), key));
+        return Ok((0, entries, Vec::new(), salt.to_vec(), key));
     }
 
     Err("vault file corrupted or too short".into())
@@ -152,14 +164,14 @@ fn parse_legacy_plaintext(plaintext: &[u8]) -> Result<Vec<Entry>, String> {
     }
 }
 
-/// Decode and migrate plaintext from any known version to the current Entry list.
+/// Decode and migrate plaintext from any known version to the current Entry list and logs.
 /// Add a new match arm here whenever CURRENT_VERSION is bumped.
-fn migrate_plaintext(version: u8, plaintext: &[u8]) -> Result<Vec<Entry>, String> {
+fn migrate_plaintext(version: u8, plaintext: &[u8]) -> Result<(Vec<Entry>, Vec<AuditEvent>), String> {
     match version {
         1 => {
             let file: VaultFileV1 = serde_json::from_slice(plaintext)
                 .map_err(|e| format!("v1 parse error: {e}"))?;
-            Ok(file.entries)
+            Ok((file.entries, file.logs))
         }
         v => Err(format!(
             "unsupported vault version {v}; please upgrade Vaulto"
@@ -204,8 +216,38 @@ impl VaultSession {
             .ok_or_else(|| "entry not found".to_string())
     }
 
+    pub fn title_of(&self, id: &str) -> Result<String, String> {
+        self.entries
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| e.title.clone())
+            .ok_or_else(|| "entry not found".to_string())
+    }
+
+    /// Return all audit events (cloned for the frontend).
+    pub fn logs(&self) -> Vec<AuditEvent> {
+        self.logs.clone()
+    }
+
+    /// Push an audit event, trim to MAX_AUDIT_EVENTS, and persist.
+    /// Callers (add/update/delete) must NOT call persist themselves —
+    /// this is the single persist point per mutation.
+    pub fn log_event(&mut self, action: &str, detail: &str) {
+        self.logs.push(AuditEvent {
+            ts: now_iso(),
+            action: action.into(),
+            detail: detail.into(),
+        });
+        if self.logs.len() > MAX_AUDIT_EVENTS {
+            let drain = self.logs.len() - MAX_AUDIT_EVENTS;
+            self.logs.drain(0..drain);
+        }
+        self.persist();
+    }
+
     pub fn add(&mut self, input: crate::entry::EntryInput) -> crate::entry::EntryMeta {
         let now = now_iso();
+        let title = input.title.clone();
         let entry = Entry {
             id: uuid::Uuid::new_v4().to_string(),
             title: input.title,
@@ -219,7 +261,7 @@ impl VaultSession {
         };
         let meta = crate::entry::EntryMeta::from(&entry);
         self.entries.push(entry);
-        self.persist();
+        self.log_event("entry_added", &format!("添加条目：{title}"));
         meta
     }
 
@@ -229,7 +271,7 @@ impl VaultSession {
             .iter_mut()
             .find(|e| e.id == id)
             .ok_or("entry not found")?;
-        entry.title = input.title;
+        entry.title = input.title.clone();
         entry.username = input.username;
         // Empty password on edit means "keep the existing one" — the UI never
         // re-fetches the secret into the form.
@@ -240,17 +282,19 @@ impl VaultSession {
         entry.notes = input.notes;
         entry.tags = input.tags;
         entry.updated_at = now_iso();
-        self.persist();
+        self.log_event("entry_updated", &format!("更新条目：{}", input.title));
         Ok(())
     }
 
     pub fn delete(&mut self, id: &str) -> Result<(), String> {
-        let before = self.entries.len();
+        let title = self
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| e.title.clone())
+            .ok_or_else(|| "entry not found".to_string())?;
         self.entries.retain(|e| e.id != id);
-        if self.entries.len() == before {
-            return Err("entry not found".into());
-        }
-        self.persist();
+        self.log_event("entry_deleted", &format!("删除条目：{title}"));
         Ok(())
     }
 
@@ -259,7 +303,7 @@ impl VaultSession {
     /// A crash at any point leaves either the old file or the new one intact,
     /// and `.bak` always holds the previous ciphertext.
     fn persist(&self) {
-        let file = VaultFileV1 { entries: self.entries.clone() };
+        let file = VaultFileV1 { entries: self.entries.clone(), logs: self.logs.clone() };
         let plaintext = serde_json::to_vec(&file).expect("serialize entries");
         let blob = encode_blob(CURRENT_VERSION, &self.salt, &self.key, &plaintext);
 
@@ -314,14 +358,27 @@ pub fn change_password(old: &str, new: &str) -> Result<(), String> {
 }
 
 fn change_password_at(path: &std::path::Path, old: &str, new: &str) -> Result<(), String> {
-    let session = load_at(path, old)?;
+    let mut session = load_at(path, old)?;
+    // Record the password-change event in the logs before re-encrypting.
+    session.logs.push(AuditEvent {
+        ts: now_iso(),
+        action: "master_password_changed".into(),
+        detail: "修改主密码".into(),
+    });
+    if session.logs.len() > MAX_AUDIT_EVENTS {
+        let drain = session.logs.len() - MAX_AUDIT_EVENTS;
+        session.logs.drain(0..drain);
+    }
     let (mut new_salt, mut new_key) = {
         let salt = crypto::random_salt();
         let key = crypto::derive_key(new, &salt);
         (salt, key)
     };
-    let plaintext = serde_json::to_vec(&VaultFileV1 { entries: session.entries.clone() })
-        .map_err(|e| e.to_string())?;
+    let plaintext = serde_json::to_vec(&VaultFileV1 {
+        entries: session.entries.clone(),
+        logs: session.logs.clone(),
+    })
+    .map_err(|e| e.to_string())?;
     let blob = encode_blob(CURRENT_VERSION, &new_salt, &new_key, &plaintext);
     new_salt.zeroize();
     new_key.zeroize();
@@ -341,7 +398,7 @@ mod tests {
     fn make_blob_v1(password: &str, entries: &[Entry]) -> Vec<u8> {
         let salt = crypto::random_salt();
         let mut key = crypto::derive_key(password, &salt);
-        let plaintext = serde_json::to_vec(&VaultFileV1 { entries: entries.to_vec() }).unwrap();
+        let plaintext = serde_json::to_vec(&VaultFileV1 { entries: entries.to_vec(), logs: vec![] }).unwrap();
         let blob = encode_blob(1, &salt, &key, &plaintext);
         key.zeroize();
         blob
@@ -358,7 +415,7 @@ mod tests {
         let ct = &blob[1 + crypto::SALT_LEN + crypto::NONCE_LEN..];
         let key = crypto::derive_key("pw", salt);
         let pt = crypto::decrypt(&key, &nonce, ct).unwrap();
-        let entries = migrate_plaintext(version, &pt).unwrap();
+        let (entries, _logs) = migrate_plaintext(version, &pt).unwrap();
         assert!(entries.is_empty());
     }
 
@@ -377,7 +434,7 @@ mod tests {
         let ct = &blob[1 + crypto::SALT_LEN + crypto::NONCE_LEN..];
         let key = crypto::derive_key("pw", salt);
         let pt = crypto::decrypt(&key, &nonce, ct).unwrap();
-        let entries = migrate_plaintext(version, &pt).unwrap();
+        let (entries, _logs) = migrate_plaintext(version, &pt).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].title, "GitHub");
     }
@@ -389,7 +446,7 @@ mod tests {
     }
 
     fn decode_blob(password: &str, blob: &[u8]) -> Vec<Entry> {
-        let (_, entries, _, _) = decode_any(password, blob).unwrap();
+        let (_, entries, _, _, _) = decode_any(password, blob).unwrap();
         entries
     }
 
@@ -417,7 +474,7 @@ mod tests {
             password: "p".into(), url: String::new(), notes: String::new(),
             tags: vec![], created_at: "unix:0".into(), updated_at: "unix:0".into(),
         };
-        let plaintext = serde_json::to_vec(&VaultFileV1 { entries: vec![entry] }).unwrap();
+        let plaintext = serde_json::to_vec(&VaultFileV1 { entries: vec![entry], logs: vec![] }).unwrap();
         let (nonce, ct) = crypto::encrypt(&key, &plaintext);
         let mut blob = Vec::new();
         blob.extend_from_slice(&salt);
@@ -745,5 +802,75 @@ mod tests {
     fn timestamp_just_after_midnight() {
         // 1970-01-02 00:00 UTC — day rollover boundary
         assert_eq!(format_timestamp(86_400), "1970-01-02 00:00");
+    }
+
+    #[test]
+    fn logs_default_empty_for_legacy_vault() {
+        // A hand-built v1 blob with no "logs" field must load with empty logs.
+        let salt = crypto::random_salt();
+        let mut key = crypto::derive_key("pw", &salt);
+        // Serialize without logs (omit the field entirely via raw JSON).
+        let plaintext = br#"{"entries":[]}"#;
+        let (nonce, ct) = crypto::encrypt(&key, plaintext);
+        key.zeroize();
+        let mut blob = vec![CURRENT_VERSION];
+        blob.extend_from_slice(&salt);
+        blob.extend_from_slice(&nonce);
+        blob.extend_from_slice(&ct);
+
+        let path = tmp_path();
+        fs::write(&path, &blob).unwrap();
+        let session = load_at(&path, "pw").unwrap();
+        assert!(session.logs().is_empty(), "legacy vault must start with empty logs");
+    }
+
+    #[test]
+    fn add_entry_records_log() {
+        let path = tmp_path();
+        create_at(&path, "pw").unwrap();
+        let mut session = load_at(&path, "pw").unwrap();
+        session.add(EntryInput {
+            title: "LogTest".into(), username: "u".into(), password: "p".into(),
+            url: String::new(), notes: String::new(), tags: vec![],
+        });
+        let logs = session.logs();
+        let last = logs.last().expect("expected at least one log event");
+        assert_eq!(last.action, "entry_added");
+        assert!(last.detail.contains("LogTest"), "detail should contain the entry title");
+    }
+
+    #[test]
+    fn log_cap_trims_at_500() {
+        let path = tmp_path();
+        create_at(&path, "pw").unwrap();
+        let mut session = load_at(&path, "pw").unwrap();
+        // Push 502 events; only the most recent 500 must be kept.
+        for i in 0..502u32 {
+            session.log_event("test_event", &format!("event {i}"));
+        }
+        assert_eq!(session.logs().len(), 500);
+        // The oldest events (0 and 1) must have been dropped.
+        assert!(!session.logs()[0].detail.contains("event 0"));
+        assert!(!session.logs()[0].detail.contains("event 1"));
+    }
+
+    #[test]
+    fn change_password_preserves_logs() {
+        let path = tmp_path();
+        create_at(&path, "pw").unwrap();
+        let mut session = load_at(&path, "pw").unwrap();
+        session.add(EntryInput {
+            title: "PreserveTest".into(), username: "u".into(), password: "p".into(),
+            url: String::new(), notes: String::new(), tags: vec![],
+        });
+        drop(session);
+        change_password_at(&path, "pw", "newpw").unwrap();
+        let session2 = load_at(&path, "newpw").unwrap();
+        let binding = session2.logs();
+        let actions: Vec<&str> = binding.iter().map(|e| e.action.as_str()).collect();
+        assert!(
+            actions.contains(&"entry_added"),
+            "logs after password change must still contain entry_added; got: {actions:?}"
+        );
     }
 }

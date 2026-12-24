@@ -1,5 +1,15 @@
 use serde::{Deserialize, Serialize};
 
+/// A single audit log entry stored inside the encrypted vault file.
+/// `ts` uses the same `YYYY-MM-DD HH:MM` UTC format as Entry timestamps.
+/// `detail` must never contain passwords.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditEvent {
+    pub ts: String,
+    pub action: String,
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Entry {
     pub id: String,
