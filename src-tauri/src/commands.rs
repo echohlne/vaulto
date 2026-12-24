@@ -1,5 +1,5 @@
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tauri::State;
 
 use crate::entry::{EntryInput, EntryMeta};
@@ -10,6 +10,26 @@ pub struct AppState {
     pub session: Mutex<Option<VaultSession>>,
     /// Last time any vault command ran; drives the 5-minute auto-lock.
     pub last_active: Mutex<Instant>,
+    /// Unlock throttling: consecutive failed attempts and the enforced cooldown.
+    pub failed_unlocks: Mutex<u32>,
+    pub unlock_locked_until: Mutex<Option<Instant>>,
+}
+
+const MAX_FAILED_UNLOCKS: u32 = 5;
+/// Base cooldown after MAX_FAILED_UNLOCKS failures; doubles per extra failure.
+const BACKOFF_BASE: Duration = Duration::from_secs(5);
+const BACKOFF_CAP: Duration = Duration::from_secs(300);
+
+/// Cooldown to enforce after the n-th consecutive failed unlock.
+/// None below the threshold; Some(wait) at and above it, doubling per extra
+/// failure and capped at BACKOFF_CAP. Pure so it can be unit-tested.
+fn unlock_backoff(failed: u32) -> Option<Duration> {
+    if failed < MAX_FAILED_UNLOCKS {
+        return None;
+    }
+    let extra = (failed - MAX_FAILED_UNLOCKS).min(16);
+    let base = BACKOFF_BASE.as_secs().saturating_mul(1u64 << extra);
+    Some(Duration::from_secs(base).min(BACKOFF_CAP))
 }
 
 /// Reset the inactivity timer. Call at the start of every authenticated command.
@@ -38,17 +58,65 @@ pub fn create_vault(master_password: String, _state: State<AppState>) -> Result<
 
 #[tauri::command]
 pub fn unlock(master_password: String, state: State<AppState>) -> Result<(), String> {
-    let session = crate::vault::load(&master_password)?;
-    let mut lock = state.session.lock().unwrap();
-    *lock = Some(session);
-    Ok(())
+    // Cooldown check first — wrong-password attempts are also throttled.
+    {
+        let until = state.unlock_locked_until.lock().unwrap();
+        if let Some(t) = *until {
+            let now = Instant::now();
+            if now < t {
+                return Err(format!("尝试次数过多，请 {} 秒后再试", (t - now).as_secs() + 1));
+            }
+        }
+    }
+
+    match crate::vault::load(&master_password) {
+        Ok(session) => {
+            *state.failed_unlocks.lock().unwrap() = 0;
+            *state.unlock_locked_until.lock().unwrap() = None;
+            let mut lock = state.session.lock().unwrap();
+            *lock = Some(session);
+            Ok(())
+        }
+        Err(e) => {
+            let mut fails = state.failed_unlocks.lock().unwrap();
+            *fails += 1;
+            if let Some(wait) = unlock_backoff(*fails) {
+                *state.unlock_locked_until.lock().unwrap() = Some(Instant::now() + wait);
+                return Err(format!(
+                    "主密码错误，且失败次数过多，请 {} 秒后再试",
+                    wait.as_secs()
+                ));
+            }
+            let remaining = MAX_FAILED_UNLOCKS - *fails;
+            Err(format!("主密码错误（剩余尝试次数：{remaining}）。{e}"))
+        }
+    }
 }
 
 #[tauri::command]
 pub fn lock(state: State<AppState>) -> Result<(), String> {
     let mut lock = state.session.lock().unwrap();
     *lock = None; // Drop triggers zeroize on the key.
+    // Manual lock does not clear the failure counter: an attacker who fails
+    // 4 times cannot reset the throttle by calling lock().
     Ok(())
+}
+
+/// Put text on the system clipboard via arboard (WebView clipboard API is
+/// unreliable inside Tauri on Windows). Non-secret utility shared by commands.
+fn set_clipboard(text: String) -> Result<(), String> {
+    let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+    clipboard.set_text(text).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn copy_username(entry_id: String, state: State<AppState>) -> Result<(), String> {
+    touch(&state);
+    let lock = state.session.lock().unwrap();
+    let session = lock.as_ref().ok_or("vault is locked")?;
+    let username = session.username_of(&entry_id)?;
+    drop(lock);
+    set_clipboard(username)
 }
 
 #[tauri::command]
@@ -95,6 +163,36 @@ pub fn delete_entry(entry_id: String, state: State<AppState>) -> Result<(), Stri
     session.delete(&entry_id)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_none_below_threshold() {
+        for i in 0..MAX_FAILED_UNLOCKS {
+            assert!(unlock_backoff(i).is_none(), "expected None for fails={i}");
+        }
+    }
+
+    #[test]
+    fn backoff_starts_at_base() {
+        assert_eq!(unlock_backoff(MAX_FAILED_UNLOCKS), Some(BACKOFF_BASE));
+    }
+
+    #[test]
+    fn backoff_doubles() {
+        let w1 = unlock_backoff(MAX_FAILED_UNLOCKS).unwrap();
+        let w2 = unlock_backoff(MAX_FAILED_UNLOCKS + 1).unwrap();
+        assert_eq!(w2, w1 * 2);
+    }
+
+    #[test]
+    fn backoff_capped() {
+        // Large failure count must never exceed BACKOFF_CAP.
+        assert_eq!(unlock_backoff(MAX_FAILED_UNLOCKS + 100), Some(BACKOFF_CAP));
+    }
+}
+
 #[tauri::command]
 pub fn generate_password(opts: GenerateOptions) -> Result<String, String> {
     crate::generator::generate(&opts)
@@ -108,8 +206,7 @@ pub fn copy_password(entry_id: String, state: State<AppState>) -> Result<(), Str
     let password = session.password_of(&entry_id)?;
     drop(lock);
 
-    let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-    clipboard.set_text(password).map_err(|e| e.to_string())?;
+    set_clipboard(password)?;
 
     // Clear clipboard after 30 seconds in a background thread.
     std::thread::spawn(move || {

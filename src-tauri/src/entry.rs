@@ -19,6 +19,7 @@ pub struct EntryMeta {
     pub title: String,
     pub username: String,
     pub url: String,
+    pub notes: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -30,6 +31,7 @@ impl From<&Entry> for EntryMeta {
             title: e.title.clone(),
             username: e.username.clone(),
             url: e.url.clone(),
+            notes: e.notes.clone(),
             created_at: e.created_at.clone(),
             updated_at: e.updated_at.clone(),
         }

@@ -6,6 +6,7 @@ export interface EntryMeta {
   title: string;
   username: string;
   url: string;
+  notes: string;
   created_at: string;
   updated_at: string;
 }
@@ -39,6 +40,8 @@ export const api = {
     invoke("generate_password", { opts }),
   copyPassword: (entryId: string): Promise<void> =>
     invoke("copy_password", { entryId }),
+  copyUsername: (entryId: string): Promise<void> =>
+    invoke("copy_username", { entryId }),
 };
 
 export interface GenerateOptions {

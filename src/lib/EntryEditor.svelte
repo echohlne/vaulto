@@ -16,7 +16,7 @@
   let username = $state(entry?.username ?? '');
   let password = $state('');
   let url = $state(entry?.url ?? '');
-  let notes = $state('');
+  let notes = $state(entry?.notes ?? '');
   let showPw = $state(false);
   let showGen = $state(false);
   let error = $state('');

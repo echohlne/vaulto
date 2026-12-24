@@ -13,19 +13,34 @@
     onClose: () => void;
   } = $props();
 
-  let copyState = $state<'idle' | 'copied' | 'error'>('idle');
-  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+  type CopyKey = 'password' | 'username';
+  let copyState = $state<Record<CopyKey, 'idle' | 'copied' | 'error'>>({
+    password: 'idle',
+    username: 'idle',
+  });
+  let copyTimers: Partial<Record<CopyKey, ReturnType<typeof setTimeout>>> = {};
+
+  function setCopy(key: CopyKey, s: 'copied' | 'error') {
+    copyState[key] = s;
+    if (copyTimers[key]) clearTimeout(copyTimers[key]);
+    copyTimers[key] = setTimeout(() => { copyState[key] = 'idle'; }, 2000);
+  }
 
   async function copyPassword() {
     try {
       await api.copyPassword(entry.id);
-      copyState = 'copied';
-      if (copyTimer) clearTimeout(copyTimer);
-      copyTimer = setTimeout(() => { copyState = 'idle'; }, 2000);
+      setCopy('password', 'copied');
     } catch {
-      copyState = 'error';
-      if (copyTimer) clearTimeout(copyTimer);
-      copyTimer = setTimeout(() => { copyState = 'idle'; }, 2000);
+      setCopy('password', 'error');
+    }
+  }
+
+  async function copyUsername() {
+    try {
+      await api.copyUsername(entry.id);
+      setCopy('username', 'copied');
+    } catch {
+      setCopy('username', 'error');
     }
   }
 
@@ -39,7 +54,7 @@
 <article class="detail">
   <header class="detail-header">
     <h2 class="title">{entry.title || '(无标题)'}</h2>
-    <button class="btn-icon close" onclick={onClose} title="关闭">✕</button>
+    <button class="btn-icon" onclick={onClose} title="关闭">✕</button>
   </header>
 
   <dl class="fields">
@@ -48,8 +63,15 @@
         <dt>用户名</dt>
         <dd>
           <span>{entry.username}</span>
-          <button class="copy-inline" onclick={() => navigator.clipboard.writeText(entry.username)}
-            title="复制用户名">⎘</button>
+          <button
+            class="copy-inline"
+            class:copied={copyState.username === 'copied'}
+            class:errored={copyState.username === 'error'}
+            onclick={copyUsername}
+            title="复制用户名"
+          >
+            {copyState.username === 'copied' ? '✓' : copyState.username === 'error' ? '✗' : '⎘'}
+          </button>
         </dd>
       </div>
     {/if}
@@ -60,11 +82,11 @@
         <span class="pw-mask">••••••••</span>
         <button
           class="btn-copy-pw"
-          class:copied={copyState === 'copied'}
-          class:errored={copyState === 'error'}
+          class:copied={copyState.password === 'copied'}
+          class:errored={copyState.password === 'error'}
           onclick={copyPassword}
         >
-          {copyState === 'copied' ? '已复制 ✓' : copyState === 'error' ? '失败' : '复制密码'}
+          {copyState.password === 'copied' ? '已复制 ✓' : copyState.password === 'error' ? '失败' : '复制密码'}
         </button>
       </dd>
     </div>
@@ -75,6 +97,13 @@
         <dd>
           <a href={entry.url} target="_blank" rel="noreferrer noopener">{entry.url}</a>
         </dd>
+      </div>
+    {/if}
+
+    {#if entry.notes}
+      <div class="field">
+        <dt>备注</dt>
+        <dd class="notes">{entry.notes}</dd>
       </div>
     {/if}
   </dl>
@@ -112,11 +141,20 @@
     margin: 0; display: flex; align-items: center; gap: .5rem;
     font-size: .95rem; word-break: break-all;
   }
+  dd.notes {
+    display: block;
+    white-space: pre-wrap;
+    color: #374151;
+    line-height: 1.5;
+  }
   .copy-inline {
     background: none; border: none; cursor: pointer;
-    color: #6b7280; font-size: 1rem; padding: 0 .2rem;
+    color: #6b7280; font-size: 1rem; padding: 0 .25rem;
+    border-radius: 3px; transition: color .1s;
   }
   .copy-inline:hover { color: #2563eb; }
+  .copy-inline.copied { color: #16a34a; }
+  .copy-inline.errored { color: #dc2626; }
   .pw-mask { letter-spacing: .15em; color: #374151; }
   .btn-copy-pw {
     padding: .3rem .75rem; border: 1px solid #cbd5e1;

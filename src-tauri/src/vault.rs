@@ -194,6 +194,14 @@ impl VaultSession {
             .ok_or_else(|| "entry not found".to_string())
     }
 
+    pub fn username_of(&self, id: &str) -> Result<String, String> {
+        self.entries
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| e.username.clone())
+            .ok_or_else(|| "entry not found".to_string())
+    }
+
     pub fn add(&mut self, input: crate::entry::EntryInput) -> crate::entry::EntryMeta {
         let now = now_iso();
         let entry = Entry {
@@ -220,7 +228,11 @@ impl VaultSession {
             .ok_or("entry not found")?;
         entry.title = input.title;
         entry.username = input.username;
-        entry.password = input.password;
+        // Empty password on edit means "keep the existing one" — the UI never
+        // re-fetches the secret into the form.
+        if !input.password.is_empty() {
+            entry.password = input.password;
+        }
         entry.url = input.url;
         entry.notes = input.notes;
         entry.updated_at = now_iso();

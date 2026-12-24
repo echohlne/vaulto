@@ -16,6 +16,8 @@ pub fn run() {
         .manage(AppState {
             session: Mutex::new(None),
             last_active: Mutex::new(Instant::now()),
+            failed_unlocks: Mutex::new(0),
+            unlock_locked_until: Mutex::new(None),
         })
         .setup(|app| {
             let handle = app.handle().clone();
@@ -47,6 +49,7 @@ pub fn run() {
             commands::delete_entry,
             commands::generate_password,
             commands::copy_password,
+            commands::copy_username,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
