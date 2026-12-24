@@ -62,7 +62,15 @@ export const api = {
     invoke("copy_username", { entryId }),
   changeMasterPassword: (oldPassword: string, newPassword: string): Promise<void> =>
     invoke("change_master_password", { oldPassword, newPassword }),
+  listAuditLogs: (): Promise<AuditLog[]> =>
+    invoke("list_audit_logs"),
 };
+
+export interface AuditLog {
+  ts: string;
+  action: string;
+  detail: string;
+}
 
 export interface GenerateOptions {
   length: number;

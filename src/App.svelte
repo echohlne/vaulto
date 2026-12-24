@@ -4,6 +4,7 @@
   import EntryList from './lib/EntryList.svelte';
   import EntryDetail from './lib/EntryDetail.svelte';
   import EntryEditor from './lib/EntryEditor.svelte';
+  import AuditLogViewer from './lib/AuditLogViewer.svelte';
 
   type VaultStatus = 'Loading' | 'Uninitialized' | 'Locked' | 'Unlocked';
   type View = 'detail' | 'editor';
@@ -38,6 +39,8 @@
   let view = $state<View | null>(null);
   let editingEntry = $state<EntryMeta | null>(null); // null = new entry
   let showSettings = $state(false);
+  let showAuditLog = $state(false);
+  let focusSearchTrigger = $state(0);
   let oldPw = $state('');
   let newPw = $state('');
   let newPw2 = $state('');
@@ -241,6 +244,37 @@
     if (status === 'Unlocked') loadEntries();
   });
 
+  // Keyboard shortcuts: active only while the vault is unlocked.
+  $effect(() => {
+    if (status !== 'Unlocked') return;
+    function handleKeydown(e: KeyboardEvent) {
+      if (e.ctrlKey && (e.key === 'f' || e.key === 'F' || e.key === 'k' || e.key === 'K')) {
+        e.preventDefault();
+        focusSearchTrigger += 1;
+      } else if (e.ctrlKey && (e.key === 'n' || e.key === 'N')) {
+        e.preventDefault();
+        openNew();
+      } else if (e.key === 'Escape') {
+        if (showSettings) {
+          e.preventDefault();
+          showSettings = false;
+        } else if (showAuditLog) {
+          e.preventDefault();
+          showAuditLog = false;
+        } else if (view === 'editor') {
+          e.preventDefault();
+          view = selectedEntry ? 'detail' : null;
+        } else if (view === 'detail') {
+          e.preventDefault();
+          view = null;
+          selectedId = null;
+        }
+      }
+    }
+    window.addEventListener('keydown', handleKeydown);
+    return () => window.removeEventListener('keydown', handleKeydown);
+  });
+
   $effect(() => {
     let unlisten: (() => void) | null = null;
     listen('vault-auto-locked', () => {
@@ -315,6 +349,7 @@
       <span class="logo">🔐 Vaulto</span>
       <div class="topbar-actions">
         <button class="btn-lock" onclick={openSettings}>设置</button>
+        <button class="btn-lock" onclick={() => (showAuditLog = true)}>操作日志</button>
         <button class="btn-lock" onclick={lock}>锁定</button>
       </div>
     </header>
@@ -325,6 +360,7 @@
         {selectedId}
         onSelect={selectEntry}
         onAdd={openNew}
+        bind:focusSearch={focusSearchTrigger}
       />
 
       <main class="right-panel">
@@ -388,6 +424,10 @@
       </form>
     </div>
   </div>
+{/if}
+
+{#if showAuditLog}
+  <AuditLogViewer onClose={() => (showAuditLog = false)} />
 {/if}
 
 <style>
