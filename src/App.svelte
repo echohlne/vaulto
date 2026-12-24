@@ -310,7 +310,10 @@
 {/if}
 
 {#if showSettings}
-  <div class="modal-overlay" onclick={() => (showSettings = false)}>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <div class="modal-overlay" onclick={() => (showSettings = false)}
+    role="dialog" aria-modal="true" tabindex="-1">
     <div class="modal-card" onclick={e => e.stopPropagation()}>
       <h2>修改主密码</h2>
       <form onsubmit={submitChangePassword}>

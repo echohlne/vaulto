@@ -57,6 +57,7 @@
 
   <ul class="entries">
     {#each filtered as entry (entry.id)}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <li
         class={['entry-item', selectedId === entry.id && 'selected'].filter(Boolean).join(' ')}

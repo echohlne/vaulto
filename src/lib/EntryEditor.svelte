@@ -34,6 +34,13 @@
     password = '';
   });
 
+  // The effective password that will be sent: trimmed input, or null = keep existing.
+  let pwTrimmed = $derived(password.trim());
+  // For editing: show a warning when the input has whitespace that will be stripped.
+  let pwHasSpaces = $derived(entry !== null && password.length > 0 && pwTrimmed !== password);
+  // For editing: input is non-empty but trims to empty → treated as keep-existing.
+  let pwEffectivelyEmpty = $derived(entry !== null && password.length > 0 && pwTrimmed === '');
+
   function commitTagDraft() {
     const parts = tagDraft.split(/[,，]/).map(t => t.trim()).filter(Boolean);
     for (const p of parts) {
@@ -69,7 +76,7 @@
     const input: EntryInput = {
       title: title.trim(),
       username: username.trim(),
-      password,
+      password: pwTrimmed,   // trimmed; empty string = keep existing (backend rule)
       url: url.trim(),
       notes,
       tags,
@@ -105,7 +112,7 @@
     </label>
 
     <label>
-      <span>密码 {entry ? '(留空表示不修改)' : '*'}</span>
+      <span>密码{entry ? '' : ' *'}</span>
       <div class="pw-row">
         <input
           type={showPw ? 'text' : 'password'}
@@ -121,6 +128,17 @@
         <button type="button" class="btn-icon" onclick={() => (showGen = !showGen)}
           title="密码生成器">🎲</button>
       </div>
+      {#if entry}
+        {#if pwEffectivelyEmpty}
+          <p class="pw-hint warn">⚠ 全为空格，将视为留空（保持原密码不变）</p>
+        {:else if pwHasSpaces}
+          <p class="pw-hint warn">⚠ 首尾含空格，保存时会自动去除</p>
+        {:else if pwTrimmed.length > 0}
+          <p class="pw-hint ok">✓ 将更新密码</p>
+        {:else}
+          <p class="pw-hint muted">留空则保持原密码不变</p>
+        {/if}
+      {/if}
     </label>
 
     {#if showGen}
@@ -217,6 +235,10 @@
     border: none; outline: none; flex: 1; min-width: 8rem;
     padding: .1rem; font-size: .9rem; font-family: inherit; background: transparent;
   }
+  .pw-hint { margin: .15rem 0 0; font-size: .78rem; }
+  .pw-hint.muted  { color: #9ca3af; }
+  .pw-hint.ok     { color: #16a34a; }
+  .pw-hint.warn   { color: #d97706; }
   .btn-primary {
     background: #2563eb; color: #fff; border: none;
     padding: .45rem 1.1rem; border-radius: 5px; cursor: pointer; font-size: .9rem;
