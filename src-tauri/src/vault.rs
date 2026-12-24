@@ -7,17 +7,23 @@ use zeroize::Zeroize;
 use crate::crypto;
 use crate::entry::Entry;
 
-/// On-disk format: [salt 16B][nonce 12B][ciphertext+tag]
-/// Plaintext inside ciphertext is a JSON array of Entry.
+/// On-disk format v1: [0x01][salt 16B][nonce 12B][ciphertext+tag]
+/// Plaintext inside ciphertext: JSON of VaultFileV1 { entries: [...] }
+///
+/// Version byte is always the first byte. Adding a new format means:
+///   1. Bump CURRENT_VERSION.
+///   2. Add a new VaultFileVN struct.
+///   3. Add a migration arm in `migrate_plaintext`.
+///   4. `persist` always writes CURRENT_VERSION.
+const CURRENT_VERSION: u8 = 1;
+
 #[derive(Debug, Serialize, Deserialize)]
-struct VaultFile {
+struct VaultFileV1 {
     entries: Vec<Entry>,
 }
 
 pub struct VaultSession {
     key: [u8; crypto::KEY_LEN],
-    /// Salt persisted alongside the ciphertext. Kept stable across saves so that
-    /// master_password + salt reproduces the session key on next unlock.
     salt: [u8; crypto::SALT_LEN],
     entries: Vec<Entry>,
     path: PathBuf,
@@ -38,60 +44,141 @@ pub fn vault_path() -> PathBuf {
     dir.join("vault.enc")
 }
 
-pub enum VaultStatus {
-    Uninitialized,
-    Locked,
-    Unlocked,
-}
-
-pub fn status() -> VaultStatus {
-    let path = vault_path();
-    if !path.exists() {
-        VaultStatus::Uninitialized
-    } else {
-        // A live session exists only in-process; when none exists we are locked.
-        VaultStatus::Locked
-    }
-}
-
 pub fn create(master_password: &str) -> Result<(), String> {
-    let path = vault_path();
+    create_at(&vault_path(), master_password)
+}
+
+/// File-backed creation; path is injectable so tests never touch the real vault.
+fn create_at(path: &std::path::Path, master_password: &str) -> Result<(), String> {
     if path.exists() {
         return Err("vault already exists".into());
     }
     let salt = crypto::random_salt();
     let mut key = crypto::derive_key(master_password, &salt);
-    let (nonce, ciphertext) = crypto::encrypt(&key, b"[]");
-    let mut blob = Vec::with_capacity(salt.len() + nonce.len() + ciphertext.len());
-    blob.extend_from_slice(&salt);
-    blob.extend_from_slice(&nonce);
-    blob.extend_from_slice(&ciphertext);
-    fs::write(&path, &blob).map_err(|e| e.to_string())?;
+    let plaintext = serde_json::to_vec(&VaultFileV1 { entries: Vec::new() })
+        .map_err(|e| e.to_string())?;
+    let blob = encode_blob(CURRENT_VERSION, &salt, &key, &plaintext);
     key.zeroize();
+    fs::write(path, &blob).map_err(|e| e.to_string())?;
     Ok(())
 }
 
 pub fn load(master_password: &str) -> Result<VaultSession, String> {
-    let path = vault_path();
-    let blob = fs::read(&path).map_err(|e| e.to_string())?;
-    if blob.len() < crypto::SALT_LEN + crypto::NONCE_LEN + 16 {
-        return Err("vault file corrupted".into());
-    }
-    let salt = &blob[..crypto::SALT_LEN];
-    let nonce: [u8; crypto::NONCE_LEN] = blob[crypto::SALT_LEN..crypto::SALT_LEN + crypto::NONCE_LEN]
-        .try_into()
-        .map_err(|_| "bad nonce".to_string())?;
-    let ciphertext = &blob[crypto::SALT_LEN + crypto::NONCE_LEN..];
-    let mut key = crypto::derive_key(master_password, salt);
-    let plaintext = crypto::decrypt(&key, &nonce, ciphertext)?;
-    let file: VaultFile = serde_json::from_slice(&plaintext).map_err(|e| e.to_string())?;
+    load_at(&vault_path(), master_password)
+}
+
+fn load_at(path: &std::path::Path, master_password: &str) -> Result<VaultSession, String> {
+    let blob = fs::read(path).map_err(|e| e.to_string())?;
+
+    let (version, entries, salt, key) = decode_any(master_password, &blob)?;
+
     let salt: [u8; crypto::SALT_LEN] = salt.try_into().map_err(|_| "bad salt".to_string())?;
-    Ok(VaultSession {
-        key,
-        salt,
-        entries: file.entries,
-        path,
-    })
+
+    let mut session = VaultSession { key, salt, entries, path: path.to_path_buf() };
+
+    // Rewrite legacy files in the current versioned format on first load.
+    if version != CURRENT_VERSION {
+        session.persist();
+    }
+
+    Ok(session)
+}
+
+/// Try the versioned layout first, then fall back to the legacy headerless
+/// layout ([salt][nonce][ct]) used before versioning was introduced.
+/// The legacy plaintext may be `{"entries":[...]}` or the bare array `[]`.
+fn decode_any(
+    master_password: &str,
+    blob: &[u8],
+) -> Result<(u8, Vec<Entry>, Vec<u8>, [u8; crypto::KEY_LEN]), String> {
+    // Minimum versioned blob: 1 + 16 + 12 + 16 (GCM tag)
+    if blob.len() >= 1 + crypto::SALT_LEN + crypto::NONCE_LEN + 16 {
+        let version = blob[0];
+        let rest = &blob[1..];
+        let salt = &rest[..crypto::SALT_LEN];
+        let nonce: [u8; crypto::NONCE_LEN] =
+            rest[crypto::SALT_LEN..crypto::SALT_LEN + crypto::NONCE_LEN]
+                .try_into()
+                .map_err(|_| "bad nonce".to_string())?;
+        let ciphertext = &rest[crypto::SALT_LEN + crypto::NONCE_LEN..];
+        let key = crypto::derive_key(master_password, salt);
+        if let Ok(plaintext) = crypto::decrypt(&key, &nonce, ciphertext) {
+            if let Ok(entries) = migrate_plaintext(version, &plaintext) {
+                return Ok((version, entries, salt.to_vec(), key));
+            }
+        }
+        // Fall through to legacy parse — the "version" byte may just be the
+        // first byte of a legacy salt (including 0x01 by chance).
+    }
+
+    // Legacy layout: no version byte, salt starts at offset 0.
+    if blob.len() >= crypto::SALT_LEN + crypto::NONCE_LEN + 16 {
+        let salt = &blob[..crypto::SALT_LEN];
+        let nonce: [u8; crypto::NONCE_LEN] =
+            blob[crypto::SALT_LEN..crypto::SALT_LEN + crypto::NONCE_LEN]
+                .try_into()
+                .map_err(|_| "bad nonce".to_string())?;
+        let ciphertext = &blob[crypto::SALT_LEN + crypto::NONCE_LEN..];
+        let key = crypto::derive_key(master_password, salt);
+        let plaintext = crypto::decrypt(&key, &nonce, ciphertext)?;
+        let entries = parse_legacy_plaintext(&plaintext)?;
+        return Ok((0, entries, salt.to_vec(), key));
+    }
+
+    Err("vault file corrupted or too short".into())
+}
+
+fn parse_legacy_plaintext(plaintext: &[u8]) -> Result<Vec<Entry>, String> {
+    let trimmed: &[u8] = plaintext
+        .iter()
+        .position(|&b| !b.is_ascii_whitespace())
+        .map(|i| &plaintext[i..])
+        .unwrap_or(plaintext);
+    match trimmed.first() {
+        Some(b'{') => {
+            // VaultFile-shaped JSON: {"entries":[...]}
+            let file: VaultFileV1 = serde_json::from_slice(plaintext)
+                .map_err(|e| format!("legacy vault parse error: {e}"))?;
+            Ok(file.entries)
+        }
+        Some(b'[') => {
+            // Bare empty array written by the very first create().
+            serde_json::from_slice::<Vec<Entry>>(plaintext)
+                .map_err(|e| format!("legacy vault parse error: {e}"))
+        }
+        _ => Err("legacy vault: unrecognized plaintext shape".into()),
+    }
+}
+
+/// Decode and migrate plaintext from any known version to the current Entry list.
+/// Add a new match arm here whenever CURRENT_VERSION is bumped.
+fn migrate_plaintext(version: u8, plaintext: &[u8]) -> Result<Vec<Entry>, String> {
+    match version {
+        1 => {
+            let file: VaultFileV1 = serde_json::from_slice(plaintext)
+                .map_err(|e| format!("v1 parse error: {e}"))?;
+            Ok(file.entries)
+        }
+        v => Err(format!(
+            "unsupported vault version {v}; please upgrade Vaulto"
+        )),
+    }
+}
+
+/// Build the on-disk blob for a given version.
+fn encode_blob(
+    version: u8,
+    salt: &[u8; crypto::SALT_LEN],
+    key: &[u8; crypto::KEY_LEN],
+    plaintext: &[u8],
+) -> Vec<u8> {
+    let (nonce, ciphertext) = crypto::encrypt(key, plaintext);
+    let mut blob = Vec::with_capacity(1 + salt.len() + nonce.len() + ciphertext.len());
+    blob.push(version);
+    blob.extend_from_slice(salt);
+    blob.extend_from_slice(&nonce);
+    blob.extend_from_slice(&ciphertext);
+    blob
 }
 
 impl VaultSession {
@@ -152,23 +239,14 @@ impl VaultSession {
     }
 
     fn persist(&self) {
-        let file = VaultFile {
-            entries: self.entries.clone(),
-        };
+        let file = VaultFileV1 { entries: self.entries.clone() };
         let plaintext = serde_json::to_vec(&file).expect("serialize entries");
-        // Reuse the persisted salt so master_password + salt recreates the key
-        // on next unlock; only the nonce is fresh per save.
-        let (nonce, ciphertext) = crypto::encrypt(&self.key, &plaintext);
-        let mut blob = Vec::with_capacity(self.salt.len() + nonce.len() + ciphertext.len());
-        blob.extend_from_slice(&self.salt);
-        blob.extend_from_slice(&nonce);
-        blob.extend_from_slice(&ciphertext);
+        let blob = encode_blob(CURRENT_VERSION, &self.salt, &self.key, &plaintext);
         fs::write(&self.path, &blob).expect("write vault file");
     }
 }
 
 fn now_iso() -> String {
-    // No chrono dependency: use a coarse ISO timestamp from std.
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -181,13 +259,101 @@ mod tests {
     use super::*;
     use crate::entry::EntryInput;
 
-    #[test]
-    fn session_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("vaulto-test-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("vault.enc");
+    fn make_blob_v1(password: &str, entries: &[Entry]) -> Vec<u8> {
+        let salt = crypto::random_salt();
+        let mut key = crypto::derive_key(password, &salt);
+        let plaintext = serde_json::to_vec(&VaultFileV1 { entries: entries.to_vec() }).unwrap();
+        let blob = encode_blob(1, &salt, &key, &plaintext);
+        key.zeroize();
+        blob
+    }
 
-        // create with empty vault JSON
+    #[test]
+    fn roundtrip_v1_empty() {
+        let blob = make_blob_v1("pw", &[]);
+        assert_eq!(blob[0], 1);
+        let version = blob[0];
+        let salt = &blob[1..1 + crypto::SALT_LEN];
+        let nonce: [u8; crypto::NONCE_LEN] = blob[1 + crypto::SALT_LEN..1 + crypto::SALT_LEN + crypto::NONCE_LEN]
+            .try_into().unwrap();
+        let ct = &blob[1 + crypto::SALT_LEN + crypto::NONCE_LEN..];
+        let key = crypto::derive_key("pw", salt);
+        let pt = crypto::decrypt(&key, &nonce, ct).unwrap();
+        let entries = migrate_plaintext(version, &pt).unwrap();
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn roundtrip_v1_with_entry() {
+        let entry = Entry {
+            id: "1".into(), title: "GitHub".into(), username: "user".into(),
+            password: "secret".into(), url: "https://github.com".into(),
+            notes: "".into(), created_at: "unix:0".into(), updated_at: "unix:0".into(),
+        };
+        let blob = make_blob_v1("pw", &[entry.clone()]);
+        let version = blob[0];
+        let salt = &blob[1..1 + crypto::SALT_LEN];
+        let nonce: [u8; crypto::NONCE_LEN] = blob[1 + crypto::SALT_LEN..1 + crypto::SALT_LEN + crypto::NONCE_LEN]
+            .try_into().unwrap();
+        let ct = &blob[1 + crypto::SALT_LEN + crypto::NONCE_LEN..];
+        let key = crypto::derive_key("pw", salt);
+        let pt = crypto::decrypt(&key, &nonce, ct).unwrap();
+        let entries = migrate_plaintext(version, &pt).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].title, "GitHub");
+    }
+
+    #[test]
+    fn unknown_version_errors() {
+        let err = migrate_plaintext(99, b"{}").unwrap_err();
+        assert!(err.contains("unsupported vault version 99"));
+    }
+
+    fn decode_blob(password: &str, blob: &[u8]) -> Vec<Entry> {
+        let (_, entries, _, _) = decode_any(password, blob).unwrap();
+        entries
+    }
+
+    #[test]
+    fn decode_prefers_versioned_layout() {
+        let blob = make_blob_v1("pw", &[]);
+        let entries = decode_blob("pw", &blob);
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn decode_rejects_wrong_password() {
+        let blob = make_blob_v1("pw", &[]);
+        let blob = blob.clone();
+        assert!(decode_any("wrong", &blob).is_err());
+    }
+
+    #[test]
+    fn decode_legacy_object_plaintext() {
+        // Legacy layout: [salt][nonce][ct] where plaintext is {"entries":[...]}.
+        let salt = crypto::random_salt();
+        let mut key = crypto::derive_key("pw", &salt);
+        let entry = Entry {
+            id: "1".into(), title: "T".into(), username: "u".into(),
+            password: "p".into(), url: String::new(), notes: String::new(),
+            created_at: "unix:0".into(), updated_at: "unix:0".into(),
+        };
+        let plaintext = serde_json::to_vec(&VaultFileV1 { entries: vec![entry] }).unwrap();
+        let (nonce, ct) = crypto::encrypt(&key, &plaintext);
+        let mut blob = Vec::new();
+        blob.extend_from_slice(&salt);
+        blob.extend_from_slice(&nonce);
+        blob.extend_from_slice(&ct);
+        key.zeroize();
+
+        let entries = decode_blob("pw", &blob);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].title, "T");
+    }
+
+    #[test]
+    fn decode_legacy_bare_array_plaintext() {
+        // The very first create() wrote b"[]" with no version byte.
         let salt = crypto::random_salt();
         let mut key = crypto::derive_key("pw", &salt);
         let (nonce, ct) = crypto::encrypt(&key, b"[]");
@@ -195,29 +361,126 @@ mod tests {
         blob.extend_from_slice(&salt);
         blob.extend_from_slice(&nonce);
         blob.extend_from_slice(&ct);
-        fs::write(&path, &blob).unwrap();
         key.zeroize();
 
-        // Since load() resolves the global path, exercise decrypt path directly instead.
-        let salt2 = &blob[..crypto::SALT_LEN];
-        let nonce2: [u8; crypto::NONCE_LEN] =
-            blob[crypto::SALT_LEN..crypto::SALT_LEN + crypto::NONCE_LEN].try_into().unwrap();
-        let ct2 = &blob[crypto::SALT_LEN + crypto::NONCE_LEN..];
-        let mut key2 = crypto::derive_key("pw", salt2);
-        let pt = crypto::decrypt(&key2, &nonce2, ct2).unwrap();
-        assert_eq!(pt, b"[]");
-        key2.zeroize();
+        let entries = decode_blob("pw", &blob);
+        assert!(entries.is_empty());
+    }
 
-        // Entry serialization shape used by persist()
+    fn tmp_path() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("vaulto-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        dir.join("vault.enc")
+    }
+
+    #[test]
+    fn create_and_load_roundtrip() {
+        let path = tmp_path();
+        create_at(&path, "pw").unwrap();
+        assert_eq!(fs::read(&path).unwrap()[0], CURRENT_VERSION);
+        let session = load_at(&path, "pw").unwrap();
+        assert!(session.entries.is_empty());
+    }
+
+    #[test]
+    fn create_rejects_duplicate() {
+        let path = tmp_path();
+        create_at(&path, "pw").unwrap();
+        assert!(create_at(&path, "pw").is_err());
+    }
+
+    #[test]
+    fn wrong_password_on_load_fails() {
+        let path = tmp_path();
+        create_at(&path, "correct").unwrap();
+        assert!(load_at(&path, "wrong").is_err());
+    }
+
+    #[test]
+    fn add_entry_persists_and_reloads() {
+        let path = tmp_path();
+        create_at(&path, "pw").unwrap();
+        let mut session = load_at(&path, "pw").unwrap();
+        let meta = session.add(EntryInput {
+            title: "GitHub".into(), username: "u".into(),
+            password: "secret".into(), url: "https://github.com".into(), notes: "".into(),
+        });
+        assert_eq!(meta.title, "GitHub");
+
+        let session2 = load_at(&path, "pw").unwrap();
+        assert_eq!(session2.entries.len(), 1);
+        assert_eq!(session2.entries[0].title, "GitHub");
+        assert_eq!(session2.password_of(&meta.id).unwrap(), "secret");
+    }
+
+    #[test]
+    fn update_entry_persists() {
+        let path = tmp_path();
+        create_at(&path, "pw").unwrap();
+        let mut session = load_at(&path, "pw").unwrap();
+        let meta = session.add(EntryInput {
+            title: "Old".into(), username: "u".into(), password: "p".into(),
+            url: String::new(), notes: String::new(),
+        });
+        session.update(&meta.id, EntryInput {
+            title: "New".into(), username: "u".into(), password: "p2".into(),
+            url: String::new(), notes: String::new(),
+        }).unwrap();
+
+        let session2 = load_at(&path, "pw").unwrap();
+        assert_eq!(session2.entries[0].title, "New");
+        assert_eq!(session2.password_of(&meta.id).unwrap(), "p2");
+    }
+
+    #[test]
+    fn delete_entry_persists() {
+        let path = tmp_path();
+        create_at(&path, "pw").unwrap();
+        let mut session = load_at(&path, "pw").unwrap();
+        let meta = session.add(EntryInput {
+            title: "X".into(), username: "u".into(), password: "p".into(),
+            url: String::new(), notes: String::new(),
+        });
+        session.delete(&meta.id).unwrap();
+
+        let session2 = load_at(&path, "pw").unwrap();
+        assert!(session2.entries.is_empty());
+    }
+
+    #[test]
+    fn delete_nonexistent_errors() {
+        let path = tmp_path();
+        create_at(&path, "pw").unwrap();
+        let mut session = load_at(&path, "pw").unwrap();
+        assert!(session.delete("no-such-id").is_err());
+    }
+
+    #[test]
+    fn legacy_bare_array_migrates_on_load() {
+        // Simulate a file written by the very first create() (bare `[]`, no version byte).
+        let path = tmp_path();
+        let salt = crypto::random_salt();
+        let mut key = crypto::derive_key("pw", &salt);
+        let (nonce, ct) = crypto::encrypt(&key, b"[]");
+        key.zeroize();
+        let mut blob = Vec::new();
+        blob.extend_from_slice(&salt);
+        blob.extend_from_slice(&nonce);
+        blob.extend_from_slice(&ct);
+        fs::write(&path, &blob).unwrap();
+
+        let session = load_at(&path, "pw").unwrap();
+        assert!(session.entries.is_empty());
+        // After load, file should be rewritten in versioned format.
+        assert_eq!(fs::read(&path).unwrap()[0], CURRENT_VERSION);
+    }
+
+    #[test]
+    fn entry_input_shape() {
         let input = EntryInput {
-            title: "t".into(),
-            username: "u".into(),
-            password: "p".into(),
-            url: String::new(),
-            notes: String::new(),
+            title: "t".into(), username: "u".into(), password: "p".into(),
+            url: String::new(), notes: String::new(),
         };
         assert!(!input.title.is_empty());
-
-        fs::remove_dir_all(&dir).ok();
     }
 }

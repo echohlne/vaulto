@@ -1,0 +1,143 @@
+<script lang="ts">
+  import { api, type EntryMeta } from './api';
+
+  let {
+    entry,
+    onEdit,
+    onDelete,
+    onClose,
+  }: {
+    entry: EntryMeta;
+    onEdit: () => void;
+    onDelete: () => void;
+    onClose: () => void;
+  } = $props();
+
+  let copyState = $state<'idle' | 'copied' | 'error'>('idle');
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  async function copyPassword() {
+    try {
+      await api.copyPassword(entry.id);
+      copyState = 'copied';
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => { copyState = 'idle'; }, 2000);
+    } catch {
+      copyState = 'error';
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => { copyState = 'idle'; }, 2000);
+    }
+  }
+
+  async function confirmDelete() {
+    if (confirm(`确认删除「${entry.title}」？此操作不可撤销。`)) {
+      onDelete();
+    }
+  }
+</script>
+
+<article class="detail">
+  <header class="detail-header">
+    <h2 class="title">{entry.title || '(无标题)'}</h2>
+    <button class="btn-icon close" onclick={onClose} title="关闭">✕</button>
+  </header>
+
+  <dl class="fields">
+    {#if entry.username}
+      <div class="field">
+        <dt>用户名</dt>
+        <dd>
+          <span>{entry.username}</span>
+          <button class="copy-inline" onclick={() => navigator.clipboard.writeText(entry.username)}
+            title="复制用户名">⎘</button>
+        </dd>
+      </div>
+    {/if}
+
+    <div class="field">
+      <dt>密码</dt>
+      <dd>
+        <span class="pw-mask">••••••••</span>
+        <button
+          class="btn-copy-pw"
+          class:copied={copyState === 'copied'}
+          class:errored={copyState === 'error'}
+          onclick={copyPassword}
+        >
+          {copyState === 'copied' ? '已复制 ✓' : copyState === 'error' ? '失败' : '复制密码'}
+        </button>
+      </dd>
+    </div>
+
+    {#if entry.url}
+      <div class="field">
+        <dt>网址</dt>
+        <dd>
+          <a href={entry.url} target="_blank" rel="noreferrer noopener">{entry.url}</a>
+        </dd>
+      </div>
+    {/if}
+  </dl>
+
+  <p class="meta">
+    创建于 {entry.created_at} &nbsp;·&nbsp; 修改于 {entry.updated_at}
+  </p>
+
+  <div class="actions">
+    <button class="btn-primary" onclick={onEdit}>编辑</button>
+    <button class="btn-danger" onclick={confirmDelete}>删除</button>
+  </div>
+</article>
+
+<style>
+  .detail {
+    flex: 1; padding: 1.75rem 2rem;
+    display: flex; flex-direction: column; gap: 1.1rem;
+    overflow-y: auto;
+  }
+  .detail-header {
+    display: flex; align-items: flex-start; gap: .5rem;
+  }
+  .title { margin: 0; font-size: 1.3rem; flex: 1; word-break: break-word; }
+  .btn-icon {
+    background: none; border: none; cursor: pointer;
+    color: #9ca3af; font-size: 1rem; padding: .2rem .4rem;
+    border-radius: 4px;
+  }
+  .btn-icon:hover { background: #f1f5f9; color: #374151; }
+  .fields { margin: 0; display: flex; flex-direction: column; gap: .8rem; }
+  .field { display: flex; flex-direction: column; gap: .2rem; }
+  dt { font-size: .78rem; font-weight: 600; color: #6b7280; text-transform: uppercase; letter-spacing: .04em; }
+  dd {
+    margin: 0; display: flex; align-items: center; gap: .5rem;
+    font-size: .95rem; word-break: break-all;
+  }
+  .copy-inline {
+    background: none; border: none; cursor: pointer;
+    color: #6b7280; font-size: 1rem; padding: 0 .2rem;
+  }
+  .copy-inline:hover { color: #2563eb; }
+  .pw-mask { letter-spacing: .15em; color: #374151; }
+  .btn-copy-pw {
+    padding: .3rem .75rem; border: 1px solid #cbd5e1;
+    border-radius: 5px; cursor: pointer; font-size: .82rem;
+    background: #f8f9fa; transition: background .1s, color .1s;
+  }
+  .btn-copy-pw:hover { background: #e0e7ff; border-color: #2563eb; color: #2563eb; }
+  .btn-copy-pw.copied { background: #dcfce7; border-color: #16a34a; color: #16a34a; }
+  .btn-copy-pw.errored { background: #fee2e2; border-color: #dc2626; color: #dc2626; }
+  a { color: #2563eb; text-decoration: none; word-break: break-all; }
+  a:hover { text-decoration: underline; }
+  .meta { font-size: .75rem; color: #9ca3af; margin: 0; }
+  .actions { display: flex; gap: .6rem; margin-top: auto; }
+  .btn-primary {
+    background: #2563eb; color: #fff; border: none;
+    padding: .45rem 1.1rem; border-radius: 5px; cursor: pointer; font-size: .9rem;
+  }
+  .btn-primary:hover { background: #1d4ed8; }
+  .btn-danger {
+    background: #fff; color: #dc2626; border: 1px solid #fca5a5;
+    padding: .45rem 1.1rem; border-radius: 5px; cursor: pointer; font-size: .9rem;
+  }
+  .btn-danger:hover { background: #fee2e2; }
+</style>
