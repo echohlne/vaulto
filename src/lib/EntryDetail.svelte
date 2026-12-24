@@ -64,9 +64,11 @@
         <dd>
           <span>{entry.username}</span>
           <button
-            class="copy-inline"
-            class:copied={copyState.username === 'copied'}
-            class:errored={copyState.username === 'error'}
+            class={[
+              'copy-inline',
+              copyState.username === 'copied' && 'copied',
+              copyState.username === 'error' && 'errored',
+            ].filter(Boolean).join(' ')}
             onclick={copyUsername}
             title="复制用户名"
           >
@@ -81,9 +83,11 @@
       <dd>
         <span class="pw-mask">••••••••</span>
         <button
-          class="btn-copy-pw"
-          class:copied={copyState.password === 'copied'}
-          class:errored={copyState.password === 'error'}
+          class={[
+            'btn-copy-pw',
+            copyState.password === 'copied' && 'copied',
+            copyState.password === 'error' && 'errored',
+          ].filter(Boolean).join(' ')}
           onclick={copyPassword}
         >
           {copyState.password === 'copied' ? '已复制 ✓' : copyState.password === 'error' ? '失败' : '复制密码'}
