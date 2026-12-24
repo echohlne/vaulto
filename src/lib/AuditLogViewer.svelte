@@ -64,6 +64,7 @@
   .modal-overlay {
     position: fixed; inset: 0;
     background: rgba(15, 23, 42, .45);
+    backdrop-filter: blur(2px);
     display: flex; align-items: center; justify-content: center;
     z-index: 100;
   }
@@ -78,17 +79,24 @@
     display: flex; align-items: center; justify-content: space-between;
     flex-shrink: 0;
   }
-  .log-header h2 { margin: 0; font-size: 1.1rem; }
+  .log-header h2 { margin: 0; font-size: 1.1rem; color: #1e293b; }
   .btn-close {
     background: none; border: none; cursor: pointer;
-    color: #9ca3af; font-size: 1rem; padding: .2rem .4rem; border-radius: 4px;
+    color: #94a3b8; font-size: 1rem; padding: .2rem .4rem; border-radius: 6px;
+    transition: background .1s, color .1s;
   }
   .btn-close:hover { background: #f1f5f9; color: #374151; }
+  .btn-close:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
   .state-msg { margin: 0; color: #9ca3af; font-size: .875rem; text-align: center; padding: 1rem 0; }
   .log-list {
     list-style: none; margin: 0; padding: 0;
     overflow-y: auto; flex: 1;
+    scrollbar-width: thin;
+    scrollbar-color: #cbd5e1 transparent;
   }
+  .log-list::-webkit-scrollbar { width: 8px; }
+  .log-list::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+  .log-list::-webkit-scrollbar-track { background: transparent; }
   .log-row {
     display: grid;
     grid-template-columns: 10rem 7rem 1fr;
@@ -99,10 +107,11 @@
     align-items: start;
   }
   .log-row:last-child { border-bottom: none; }
+  .log-row:hover { background: #f8f9fa; }
   .log-ts {
     font-family: ui-monospace, monospace;
     color: #9ca3af; white-space: nowrap;
   }
   .log-action { font-weight: 600; color: #374151; white-space: nowrap; }
-  .log-detail { color: #6b7280; word-break: break-word; }
+  .log-detail { color: #64748b; word-break: break-word; }
 </style>

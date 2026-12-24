@@ -385,6 +385,7 @@
           />
         {:else}
           <div class="empty-state">
+            <span class="empty-glyph" aria-hidden="true">🔐</span>
             <p>从左侧选择条目，或点击「＋ 新增条目」</p>
           </div>
         {/if}
@@ -432,11 +433,26 @@
 
 <style>
   :global(*, *::before, *::after) { box-sizing: border-box; }
+  /* Shared design tokens — mirror the literal values in component styles. */
+  :global(:root) {
+    --bg: #f8f9fa;
+    --panel: #ffffff;
+    --ink: #1e293b;
+    --ink-soft: #64748b;
+    --accent: #2563eb;
+    --accent-ink: #1d4ed8;
+    --line: #e2e8f0;
+    --danger: #dc2626;
+    --radius: 6px;
+    --shadow: 0 2px 12px rgba(15, 23, 42, .08);
+  }
   :global(body) {
     margin: 0;
     font-family: system-ui, -apple-system, sans-serif;
-    background: #f8f9fa;
-    color: #1a1a2e;
+    background: var(--bg);
+    color: var(--ink);
+    line-height: 1.5;
+    font-size: .9rem;
   }
 
   /* Auth screens */
@@ -445,25 +461,33 @@
     min-height: 100vh;
   }
   .auth-card {
-    background: #fff; border: 1px solid #e0e0e0;
+    background: var(--panel); border: 1px solid var(--line);
     border-radius: 10px; padding: 2.5rem 2rem;
     width: 22rem; display: flex; flex-direction: column; gap: .8rem;
-    box-shadow: 0 2px 12px rgba(0,0,0,.07);
+    box-shadow: var(--shadow);
   }
-  .auth-card h1 { margin: 0; font-size: 1.6rem; }
-  .subtitle { margin: 0; color: #6b7280; font-size: .9rem; }
+  .auth-card h1 { margin: 0; font-size: 1.5rem; }
+  .subtitle { margin: 0; color: var(--ink-soft); font-size: .9rem; }
   .auth-card form { display: flex; flex-direction: column; gap: .6rem; }
   .auth-card input {
-    padding: .55rem .7rem; border: 1px solid #cbd5e1;
-    border-radius: 6px; font-size: .95rem; outline: none;
+    padding: .42rem .6rem; border: 1px solid #cbd5e1;
+    border-radius: var(--radius); font-size: .9rem; outline: none;
+    background: var(--panel); color: var(--ink);
+    transition: border-color .1s, box-shadow .1s;
   }
-  .auth-card input:focus { border-color: #2563eb; }
+  .auth-card input:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, .18);
+  }
   .auth-card button {
-    padding: .55rem; background: #2563eb; color: #fff;
-    border: none; border-radius: 6px; cursor: pointer; font-size: .95rem;
+    padding: .42rem .95rem; background: var(--accent); color: #fff;
+    border: none; border-radius: var(--radius); cursor: pointer; font-size: .9rem;
+    transition: background .1s;
   }
-  .auth-card button:hover { background: #1d4ed8; }
-  .error { color: #dc2626; font-size: .85rem; margin: 0; }
+  .auth-card button:hover { background: var(--accent-ink); }
+  .auth-card button:disabled { background: #93c5fd; cursor: not-allowed; opacity: .6; }
+  .auth-card button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .error { color: var(--danger); font-size: .85rem; margin: 0; }
 
   /* Inline banner for entry-level failures (replaces alert()) */
   .action-error-banner {
@@ -511,25 +535,29 @@
     display: flex; align-items: center; justify-content: space-between;
     padding: 0 1rem; height: 46px;
     background: #1e293b; color: #f1f5f9;
+    border-bottom: 1px solid rgba(255, 255, 255, .12);
     flex-shrink: 0;
   }
   .logo { font-weight: 600; font-size: .95rem; letter-spacing: .02em; }
   .btn-lock {
     background: rgba(255,255,255,.1); color: #f1f5f9; border: none;
-    padding: .3rem .75rem; border-radius: 5px; cursor: pointer; font-size: .82rem;
+    padding: .3rem .75rem; border-radius: var(--radius); cursor: pointer; font-size: .95rem;
+    transition: background .1s;
   }
   .btn-lock:hover { background: rgba(255,255,255,.18); }
+  .btn-lock:focus-visible { outline: 2px solid #93c5fd; outline-offset: 1px; }
   .topbar-actions { display: flex; gap: .5rem; }
 
   /* Settings modal */
   .modal-overlay {
     position: fixed; inset: 0;
     background: rgba(15, 23, 42, .45);
+    backdrop-filter: blur(2px);
     display: flex; align-items: center; justify-content: center;
     z-index: 100;
   }
   .modal-card {
-    background: #fff; border-radius: 10px;
+    background: var(--panel); border-radius: 10px;
     padding: 1.75rem 1.9rem; width: 22rem;
     display: flex; flex-direction: column; gap: .9rem;
     box-shadow: 0 8px 30px rgba(0,0,0,.2);
@@ -539,31 +567,43 @@
   .modal-card label { display: flex; flex-direction: column; gap: .25rem; font-size: .85rem; }
   .modal-card label > span { color: #374151; font-weight: 600; }
   .modal-card input {
-    padding: .45rem .6rem; border: 1px solid #cbd5e1;
-    border-radius: 5px; font-size: .9rem; outline: none;
+    padding: .42rem .6rem; border: 1px solid #cbd5e1;
+    border-radius: var(--radius); font-size: .9rem; outline: none;
+    background: var(--panel); color: var(--ink);
+    transition: border-color .1s, box-shadow .1s;
   }
-  .modal-card input:focus { border-color: #2563eb; }
+  .modal-card input:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, .18);
+  }
   .modal-actions { display: flex; gap: .6rem; }
   .btn-primary {
-    background: #2563eb; color: #fff; border: none;
-    padding: .45rem 1.1rem; border-radius: 5px; cursor: pointer; font-size: .9rem;
+    background: var(--accent); color: #fff; border: none;
+    padding: .42rem .95rem; border-radius: var(--radius); cursor: pointer; font-size: .9rem;
+    transition: background .1s;
   }
-  .btn-primary:hover { background: #1d4ed8; }
-  .btn-primary:disabled { background: #93c5fd; cursor: not-allowed; }
+  .btn-primary:hover { background: var(--accent-ink); }
+  .btn-primary:disabled { background: #93c5fd; cursor: not-allowed; opacity: .6; }
+  .btn-primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .btn-secondary {
-    background: #fff; border: 1px solid #cbd5e1; color: #374151;
-    padding: .45rem 1.1rem; border-radius: 5px; cursor: pointer; font-size: .9rem;
+    background: var(--panel); border: 1px solid #cbd5e1; color: #374151;
+    padding: .42rem .95rem; border-radius: var(--radius); cursor: pointer; font-size: .9rem;
+    transition: background .1s;
   }
   .btn-secondary:hover { background: #f1f5f9; }
+  .btn-secondary:disabled { cursor: not-allowed; opacity: .6; }
+  .btn-secondary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .workspace {
     display: flex; flex: 1; overflow: hidden;
   }
   .right-panel {
     flex: 1; display: flex; overflow: hidden;
-    background: #fff;
+    background: var(--panel);
   }
   .empty-state {
-    flex: 1; display: flex; align-items: center; justify-content: center;
+    flex: 1; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: .5rem;
     color: #9ca3af; font-size: .9rem;
   }
+  .empty-glyph { font-size: 2.4rem; opacity: .35; line-height: 1; }
 </style>

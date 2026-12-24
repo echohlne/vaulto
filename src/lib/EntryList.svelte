@@ -165,35 +165,45 @@
   .list-panel {
     width: 260px;
     min-width: 200px;
-    border-right: 1px solid #e0e0e0;
+    border-right: 1px solid #e2e8f0;
     display: flex;
     flex-direction: column;
     background: #f8f9fa;
   }
   .view-toggle {
     display: flex; padding: .4rem .75rem; gap: .3rem;
-    border-bottom: 1px solid #e0e0e0;
+    border-bottom: 1px solid #e2e8f0;
   }
   .toggle-btn {
-    flex: 1; padding: .25rem .5rem; font-size: .78rem;
-    border: 1px solid #cbd5e1; border-radius: 4px;
-    background: #fff; cursor: pointer; color: #6b7280;
+    flex: 1; padding: .28rem .5rem; font-size: .78rem;
+    border: 1px solid #cbd5e1; border-radius: 6px;
+    background: #fff; cursor: pointer; color: #64748b;
     transition: background .1s, color .1s;
   }
   .toggle-btn:hover { background: #f1f5f9; }
+  .toggle-btn:focus-visible { outline: 2px solid #2563eb; outline-offset: 1px; }
   .toggle-btn.active { background: #2563eb; color: #fff; border-color: #2563eb; }
-  .search-row { padding: .6rem .75rem; border-bottom: 1px solid #e0e0e0; }
+  .search-row { padding: .6rem .75rem; border-bottom: 1px solid #e2e8f0; }
   .search {
     width: 100%; box-sizing: border-box;
-    padding: .4rem .6rem; border: 1px solid #cbd5e1;
-    border-radius: 5px; font-size: .875rem;
+    padding: .42rem .6rem; border: 1px solid #cbd5e1;
+    border-radius: 6px; font-size: .875rem;
     background: #fff; outline: none;
+    transition: border-color .1s, box-shadow .1s;
   }
-  .search:focus { border-color: #2563eb; }
+  .search:focus {
+    border-color: #2563eb;
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, .18);
+  }
   .entries {
     list-style: none; margin: 0; padding: .3rem 0;
     flex: 1; overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #cbd5e1 transparent;
   }
+  .entries::-webkit-scrollbar { width: 8px; }
+  .entries::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+  .entries::-webkit-scrollbar-track { background: transparent; }
   .group-header {
     padding: 0;
   }
@@ -203,12 +213,16 @@
     text-align: left; border-bottom: 1px solid #e9ecef;
   }
   .group-toggle:hover { background: #eef2ff; }
+  .group-toggle:focus-visible { outline: 2px solid #2563eb; outline-offset: -2px; }
   .chevron {
     display: inline-block; font-size: .85rem; color: #9ca3af;
     transition: transform .15s; transform: rotate(0deg);
   }
   .chevron.open { transform: rotate(90deg); }
-  .group-name { font-size: .78rem; font-weight: 600; color: #374151; flex: 1; }
+  .group-name {
+    font-size: .72rem; font-weight: 600; color: #94a3b8;
+    text-transform: uppercase; letter-spacing: .06em; flex: 1;
+  }
   .group-count {
     font-size: .72rem; color: #9ca3af;
     background: #e5e7eb; border-radius: 999px;
@@ -216,22 +230,22 @@
   }
   .entry-item {
     display: flex; align-items: center; gap: .55rem;
-    padding: .55rem .75rem; cursor: pointer;
+    padding: .6rem .75rem; cursor: pointer;
     border-left: 3px solid transparent;
     transition: background .1s;
   }
   .entry-item.entry-grouped { padding-left: 1.25rem; }
   .entry-item:focus-visible { outline: 2px solid #2563eb; outline-offset: -2px; }
-  .entry-item:hover { background: #eef2ff; }
+  .entry-item:hover { background: #f1f5f9; }
   .entry-item.selected {
     background: #e0e7ff;
     border-left-color: #2563eb;
   }
   .avatar {
-    width: 24px; height: 24px; flex-shrink: 0;
-    border-radius: 6px;
+    width: 28px; height: 28px; flex-shrink: 0;
+    border-radius: 50%;
     display: flex; align-items: center; justify-content: center;
-    font-size: .72rem; font-weight: 700;
+    font-size: .75rem; font-weight: 700;
     user-select: none;
   }
   .entry-text {
@@ -241,18 +255,21 @@
   .entry-title {
     font-size: .875rem; font-weight: 500;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    color: #1e293b;
   }
   .entry-user {
-    font-size: .78rem; color: #6b7280;
+    font-size: .75rem; color: #64748b;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .empty {
-    padding: 1.2rem .75rem; color: #9ca3af; font-size: .85rem; text-align: center;
+    padding: 1.5rem .75rem; color: #9ca3af; font-size: .85rem; text-align: center;
   }
   .btn-add {
     margin: .5rem .75rem .75rem;
-    padding: .45rem; background: #2563eb; color: #fff;
+    padding: .42rem .95rem; background: #2563eb; color: #fff;
     border: none; border-radius: 6px; cursor: pointer; font-size: .875rem;
+    transition: background .1s;
   }
   .btn-add:hover { background: #1d4ed8; }
+  .btn-add:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
 </style>

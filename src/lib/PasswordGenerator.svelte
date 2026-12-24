@@ -69,20 +69,24 @@
   input[type=range] { flex: 1; accent-color: #2563eb; }
   .result-row { display: flex; align-items: center; gap: .6rem; }
   .result {
-    flex: 1; background: #f1f5f9; border: 1px solid #e0e0e0;
-    border-radius: 4px; padding: .3rem .5rem;
+    flex: 1; background: #f1f5f9; border: 1px solid #e2e8f0;
+    border-radius: 6px; padding: .3rem .5rem;
     font-size: .9rem; word-break: break-all;
   }
   .strength { font-size: .8rem; font-weight: 600; white-space: nowrap; }
   .btn-primary {
     background: #2563eb; color: #fff; border: none;
-    padding: .4rem .9rem; border-radius: 5px; cursor: pointer; font-size: .9rem;
+    padding: .42rem .95rem; border-radius: 6px; cursor: pointer; font-size: .9rem;
+    transition: background .1s;
   }
   .btn-primary:hover { background: #1d4ed8; }
+  .btn-primary:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
   .btn-secondary {
     background: #f1f5f9; border: 1px solid #cbd5e1;
-    padding: .35rem .8rem; border-radius: 5px; cursor: pointer; font-size: .85rem;
+    padding: .35rem .8rem; border-radius: 6px; cursor: pointer; font-size: .85rem;
+    transition: background .1s;
   }
   .btn-secondary:hover { background: #e2e8f0; }
+  .btn-secondary:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
   .error { color: #dc2626; font-size: .85rem; margin: 0; }
 </style>

@@ -150,19 +150,20 @@
   .detail-header {
     display: flex; align-items: flex-start; gap: .5rem;
   }
-  .title { margin: 0; font-size: 1.3rem; flex: 1; word-break: break-word; }
+  .title { margin: 0; font-size: 1.2rem; flex: 1; word-break: break-word; color: #1e293b; }
   .btn-icon {
     background: none; border: none; cursor: pointer;
-    color: #9ca3af; font-size: 1rem; padding: .2rem .4rem;
-    border-radius: 4px;
+    color: #94a3b8; font-size: 1rem; padding: .2rem .4rem;
+    border-radius: 6px; transition: background .1s, color .1s;
   }
   .btn-icon:hover { background: #f1f5f9; color: #374151; }
+  .btn-icon:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
   .fields { margin: 0; display: flex; flex-direction: column; gap: .8rem; }
   .field { display: flex; flex-direction: column; gap: .2rem; }
-  dt { font-size: .78rem; font-weight: 600; color: #6b7280; text-transform: uppercase; letter-spacing: .04em; }
+  dt { font-size: .75rem; font-weight: 600; color: #64748b; text-transform: uppercase; letter-spacing: .06em; }
   dd {
     margin: 0; display: flex; align-items: center; gap: .5rem;
-    font-size: .95rem; word-break: break-all;
+    font-size: .9rem; word-break: break-all;
   }
   dd.notes {
     display: block;
@@ -178,19 +179,23 @@
   }
   .copy-inline {
     background: none; border: none; cursor: pointer;
-    color: #6b7280; font-size: 1rem; padding: 0 .25rem;
+    color: #64748b; font-size: 1rem; padding: 0 .25rem;
     border-radius: 3px; transition: color .1s;
   }
   .copy-inline:hover { color: #2563eb; }
+  .copy-inline:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
   .copy-inline.copied { color: #16a34a; }
   .copy-inline.errored { color: #dc2626; }
+  .copy-inline.busy { cursor: not-allowed; opacity: .6; }
   .pw-mask { letter-spacing: .15em; color: #374151; }
   .btn-copy-pw {
     padding: .3rem .75rem; border: 1px solid #cbd5e1;
-    border-radius: 5px; cursor: pointer; font-size: .82rem;
-    background: #f8f9fa; transition: background .1s, color .1s;
+    border-radius: 6px; cursor: pointer; font-size: .82rem;
+    background: #f8f9fa; transition: background .1s, color .1s, border-color .1s;
   }
   .btn-copy-pw:hover { background: #e0e7ff; border-color: #2563eb; color: #2563eb; }
+  .btn-copy-pw:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+  .btn-copy-pw:disabled { cursor: not-allowed; opacity: .6; }
   .btn-copy-pw.copied { background: #dcfce7; border-color: #16a34a; color: #16a34a; }
   .btn-copy-pw.errored { background: #fee2e2; border-color: #dc2626; color: #dc2626; }
   a { color: #2563eb; text-decoration: none; word-break: break-all; }
@@ -199,12 +204,16 @@
   .actions { display: flex; gap: .6rem; margin-top: auto; }
   .btn-primary {
     background: #2563eb; color: #fff; border: none;
-    padding: .45rem 1.1rem; border-radius: 5px; cursor: pointer; font-size: .9rem;
+    padding: .42rem .95rem; border-radius: 6px; cursor: pointer; font-size: .9rem;
+    transition: background .1s;
   }
   .btn-primary:hover { background: #1d4ed8; }
+  .btn-primary:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
   .btn-danger {
     background: #fff; color: #dc2626; border: 1px solid #fca5a5;
-    padding: .45rem 1.1rem; border-radius: 5px; cursor: pointer; font-size: .9rem;
+    padding: .42rem .95rem; border-radius: 6px; cursor: pointer; font-size: .9rem;
+    transition: background .1s;
   }
   .btn-danger:hover { background: #fee2e2; }
+  .btn-danger:focus-visible { outline: 2px solid #dc2626; outline-offset: 2px; }
 </style>
