@@ -26,7 +26,7 @@
   function startCooldownPoll() {
     if (cooldownTimer) return;
     cooldownTimer = setInterval(async () => {
-      cooldown = await api.unlockCooldown();
+      cooldown = await api.unlockCooldown().catch(() => 0);
       if (cooldown === 0 && cooldownTimer) {
         clearInterval(cooldownTimer);
         cooldownTimer = null;
@@ -141,6 +141,11 @@
   let ieError = $state('');
 
   async function refreshExportPath() {
+    // Only auto-fill if the path is empty or still matches a previous auto-fill
+    // (don't overwrite a path the user has manually edited).
+    const isAutoFill = !exportPath ||
+      /vaulto_(bitwarden|1password)_\d+\.csv$/.test(exportPath);
+    if (!isAutoFill) return;
     try {
       exportPath = await api.defaultExportPath(ieFormat);
     } catch { /* non-fatal */ }
@@ -185,7 +190,9 @@
     try {
       entries = await api.listEntries();
     } catch {
-      entries = [];
+      // Only clear entries if the vault is actually locked; otherwise keep
+      // the stale list visible rather than showing a false "empty" state.
+      if (status !== 'Unlocked') entries = [];
     }
   }
 
@@ -272,7 +279,9 @@
   }
 
   async function lock() {
-    await api.lock();
+    try {
+      await api.lock();
+    } catch { /* best effort */ }
     entries = [];
     selectedId = null;
     view = null;
@@ -295,20 +304,20 @@
     view = 'editor';
   }
 
-  async function afterSave() {
+  async function afterSave(newEntryId?: string) {
     await loadEntries();
-    // After edit: re-select the same entry; after add: select the newest
+    // After edit: re-select the same entry; after add: use returned id directly
     if (editingEntry) {
       view = 'detail';
     } else {
-      selectedId = entries[entries.length - 1]?.id ?? null;
+      selectedId = newEntryId ?? entries[entries.length - 1]?.id ?? null;
       view = selectedId ? 'detail' : null;
     }
   }
 
   async function deleteEntry() {
     if (!selectedEntry || deleting) return;
-    if (!confirm(`确认删除「${selectedEntry.title}」？此操作不可撤销。`)) return;
+    // Confirmation is already shown in EntryDetail.svelte — don't double-prompt.
     deleting = true;
     actionError = '';
     try {
@@ -417,6 +426,12 @@
       selectedId = null;
       view = null;
       status = 'Locked';
+      // Close any open modals and clear sensitive inputs so decrypted data
+      // isn't left visible on the locked screen.
+      showSettings = false;
+      showAuditLog = false;
+      masterPassword = '';
+      oldPw = ''; newPw = ''; newPw2 = '';
     }).then(fn => { unlisten = fn; });
     return () => { unlisten?.(); };
   });
@@ -477,6 +492,9 @@
         </button>
       </form>
       {#if error}<p class="error">{error}</p>{/if}
+      <p class="auth-footer">
+        <button class="link-btn" onclick={openSettings}>⚙ 存储目录设置</button>
+      </p>
     </div>
   </div>
 
@@ -756,6 +774,14 @@
   .auth-subtitle {
     margin: 0; color: #64748b; font-size: .88rem; text-align: center;
   }
+  .auth-footer { margin: .2rem 0 0; text-align: center; }
+  .link-btn {
+    background: none; border: none; cursor: pointer;
+    color: #64748b; font-size: .8rem; padding: .2rem .4rem; border-radius: 6px;
+    transition: color .1s;
+  }
+  .link-btn:hover { color: #2563eb; }
+  .link-btn:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
 
   .auth-card form { display: flex; flex-direction: column; gap: .65rem; }
   .auth-card input {

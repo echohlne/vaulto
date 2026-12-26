@@ -394,10 +394,18 @@ impl VaultSession {
             let drain = self.logs.len() - MAX_AUDIT_EVENTS;
             self.logs.drain(0..drain);
         }
-        self.persist();
+        if let Err(e) = self.persist() {
+            eprintln!("[vaulto] persist failed after {action}: {e}");
+        }
     }
 
-    pub fn add(&mut self, input: crate::entry::EntryInput) -> crate::entry::EntryMeta {
+    pub fn add(&mut self, input: crate::entry::EntryInput) -> Result<crate::entry::EntryMeta, String> {
+        if input.title.chars().count() > 200 {
+            return Err("标题不能超过 200 个字符".into());
+        }
+        if !input.password.is_empty() && input.password.chars().count() > 1000 {
+            return Err("密码不能超过 1000 个字符".into());
+        }
         let now = now_iso();
         let title = input.title.clone();
         let entry = Entry {
@@ -414,10 +422,16 @@ impl VaultSession {
         let meta = crate::entry::EntryMeta::from(&entry);
         self.entries.push(entry);
         self.log_event("entry_added", &format!("添加条目：{title}"));
-        meta
+        Ok(meta)
     }
 
     pub fn update(&mut self, id: &str, input: crate::entry::EntryInput) -> Result<(), String> {
+        if input.title.chars().count() > 200 {
+            return Err("标题不能超过 200 个字符".into());
+        }
+        if !input.password.is_empty() && input.password.chars().count() > 1000 {
+            return Err("密码不能超过 1000 个字符".into());
+        }
         let entry = self
             .entries
             .iter_mut()
@@ -501,22 +515,32 @@ impl VaultSession {
     }
 
     /// Atomically persist the vault and keep a rolling backup.
-    /// Order: write tmp → copy current file to `.bak` → rename tmp over the file.
+    /// Order: write tmp → fsync → copy current file to `.bak` → rename tmp over the file.
     /// A crash at any point leaves either the old file or the new one intact,
     /// and `.bak` always holds the previous ciphertext.
-    fn persist(&self) {
+    /// Errors are returned instead of panicking so a full disk can never
+    /// poison the session mutex.
+    fn persist(&self) -> Result<(), String> {
         let file = VaultFileV1 { entries: self.entries.clone(), logs: self.logs.clone() };
-        let plaintext = serde_json::to_vec(&file).expect("serialize entries");
+        let plaintext = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
         let blob = encode_blob(CURRENT_VERSION, &self.salt, &self.key, &plaintext);
 
         let tmp = self.path.with_extension("enc.tmp");
         let bak = self.path.with_extension("enc.bak");
 
-        fs::write(&tmp, &blob).expect("write vault tmp file");
-        if self.path.exists() {
-            fs::copy(&self.path, &bak).expect("write vault backup");
+        // Write + fsync the tmp file so the rename can never promote a
+        // partially-flushed (torn) write after a power loss.
+        {
+            use std::io::Write;
+            let mut f = fs::File::create(&tmp).map_err(|e| format!("写入临时文件失败：{e}"))?;
+            f.write_all(&blob).map_err(|e| format!("写入临时文件失败：{e}"))?;
+            f.sync_all().map_err(|e| format!("同步临时文件失败：{e}"))?;
         }
-        fs::rename(&tmp, &self.path).expect("rename vault file");
+        if self.path.exists() {
+            fs::copy(&self.path, &bak).map_err(|e| format!("写入备份失败：{e}"))?;
+        }
+        fs::rename(&tmp, &self.path).map_err(|e| format!("替换密码库文件失败：{e}"))?;
+        Ok(())
     }
 }
 
@@ -723,7 +747,7 @@ mod tests {
             title: "GitHub".into(), username: "u".into(),
             password: "secret".into(), url: "https://github.com".into(), notes: "".into(),
             tags: vec![],
-        });
+        }).unwrap();
         assert_eq!(meta.title, "GitHub");
 
         let session2 = load_at(&path, "pw").unwrap();
@@ -740,7 +764,7 @@ mod tests {
         let meta = session.add(EntryInput {
             title: "Old".into(), username: "u".into(), password: "p".into(),
             url: String::new(), notes: String::new(), tags: vec![],
-        });
+        }).unwrap();
         session.update(&meta.id, EntryInput {
             title: "New".into(), username: "u".into(), password: "p2".into(),
             url: String::new(), notes: String::new(), tags: vec![],
@@ -759,7 +783,7 @@ mod tests {
         let meta = session.add(EntryInput {
             title: "X".into(), username: "u".into(), password: "p".into(),
             url: String::new(), notes: String::new(), tags: vec![],
-        });
+        }).unwrap();
         session.delete(&meta.id).unwrap();
 
         let session2 = load_at(&path, "pw").unwrap();
@@ -825,7 +849,7 @@ mod tests {
         s.add(EntryInput {
             title: "X".into(), username: "u".into(), password: "p".into(),
             url: String::new(), notes: String::new(), tags: vec![],
-        });
+        }).unwrap();
         drop(s);
         change_password_at(&path, "old", "new").unwrap();
         // Old password no longer works.
@@ -853,7 +877,7 @@ mod tests {
         session.add(EntryInput {
             title: "A".into(), username: "u".into(), password: "p".into(),
             url: String::new(), notes: String::new(), tags: vec![],
-        });
+        }).unwrap();
         // .bak should now exist and be a valid vault with 0 entries (the
         // state before add was called — the create_at write).
         let bak = path.with_extension("enc.bak");
@@ -932,7 +956,7 @@ mod tests {
             title: "Tagged".into(), username: "u".into(), password: "p".into(),
             url: String::new(), notes: String::new(),
             tags: vec!["work".into(), "email".into()],
-        });
+        }).unwrap();
 
         let session2 = load_at(&path, "pw").unwrap();
         assert_eq!(session2.entries[0].tags, vec!["work".to_string(), "email".to_string()]);
@@ -946,7 +970,7 @@ mod tests {
         let meta = session.add(EntryInput {
             title: "T".into(), username: "u".into(), password: "original".into(),
             url: String::new(), notes: String::new(), tags: vec![],
-        });
+        }).unwrap();
         session.update(&meta.id, EntryInput {
             title: "T2".into(), username: "u".into(), password: String::new(),
             url: String::new(), notes: String::new(), tags: vec![],
@@ -964,7 +988,7 @@ mod tests {
         let meta = session.add(EntryInput {
             title: "T".into(), username: "u".into(), password: "original".into(),
             url: String::new(), notes: String::new(), tags: vec![],
-        });
+        }).unwrap();
         session.update(&meta.id, EntryInput {
             title: "T2".into(), username: "u".into(), password: "replaced".into(),
             url: String::new(), notes: String::new(), tags: vec![],
@@ -1018,7 +1042,7 @@ mod tests {
         session.add(EntryInput {
             title: "LogTest".into(), username: "u".into(), password: "p".into(),
             url: String::new(), notes: String::new(), tags: vec![],
-        });
+        }).unwrap();
         let logs = session.logs();
         let last = logs.last().expect("expected at least one log event");
         assert_eq!(last.action, "entry_added");
@@ -1048,7 +1072,7 @@ mod tests {
         session.add(EntryInput {
             title: "PreserveTest".into(), username: "u".into(), password: "p".into(),
             url: String::new(), notes: String::new(), tags: vec![],
-        });
+        }).unwrap();
         drop(session);
         change_password_at(&path, "pw", "newpw").unwrap();
         let session2 = load_at(&path, "newpw").unwrap();

@@ -8,7 +8,7 @@
     onCancel,
   }: {
     entry: EntryMeta | null; // null = new entry
-    onSave: () => void;
+    onSave: (newEntryId?: string) => void;
     onCancel: () => void;
   } = $props();
 
@@ -69,7 +69,7 @@
       error = '标题不能为空';
       return;
     }
-    if (!entry && !password) {
+    if (!entry && !pwTrimmed) {
       error = '密码不能为空';
       return;
     }
@@ -89,10 +89,11 @@
     try {
       if (entry) {
         await api.updateEntry(entry.id, input);
+        onSave();
       } else {
-        await api.addEntry(input);
+        const meta = await api.addEntry(input);
+        onSave(meta.id);
       }
-      onSave();
     } catch (e) {
       error = String(e);
     } finally {

@@ -41,7 +41,7 @@ fn unlock_backoff(failed: u32) -> Option<Duration> {
 
 /// Reset the inactivity timer. Call at the start of every authenticated command.
 fn touch(state: &State<AppState>) {
-    *state.last_active.lock().unwrap() = Instant::now();
+    *state.last_active.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
 }
 
 #[tauri::command]
@@ -50,7 +50,7 @@ pub fn vault_status(state: State<AppState>) -> String {
     if !path.exists() {
         return "Uninitialized".into();
     }
-    let lock = state.session.lock().unwrap();
+    let lock = state.session.lock().unwrap_or_else(|e| e.into_inner());
     if lock.is_some() {
         "Unlocked".into()
     } else {
@@ -72,18 +72,29 @@ pub fn unlock(master_password: String, state: State<AppState>) -> Result<(), Str
 
     match crate::vault::load(&master_password) {
         Ok(mut session) => {
-            *state.failed_unlocks.lock().unwrap() = 0;
-            *state.unlock_locked_until.lock().unwrap() = None;
+            *state.failed_unlocks.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+            *state.unlock_locked_until.lock().unwrap_or_else(|e| e.into_inner()) = None;
             session.log_event("unlocked", "解锁密码库");
-            let mut lock = state.session.lock().unwrap();
+            let mut lock = state.session.lock().unwrap_or_else(|e| e.into_inner());
             *lock = Some(session);
+            touch(&state);
             Ok(())
         }
-        Err(_e) => {
-            let mut fails = state.failed_unlocks.lock().unwrap();
+        Err(e) => {
+            // Distinguish auth failures from IO/corruption — only auth failures count.
+            let is_auth_failure = !e.contains("os error")
+                && !e.contains("corrupted")
+                && !e.contains("too short")
+                && !e.contains("parse error")
+                && !e.contains("No such file");
+            if !is_auth_failure {
+                return Err(format!("无法读取密码库文件：{e}"));
+            }
+            let mut fails = state.failed_unlocks.lock().unwrap_or_else(|e| e.into_inner());
             *fails += 1;
             if let Some(wait) = unlock_backoff(*fails) {
-                *state.unlock_locked_until.lock().unwrap() = Some(Instant::now() + wait);
+                *state.unlock_locked_until.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(Instant::now() + wait);
                 return Err(format!(
                     "主密码错误，且失败次数过多，请 {} 秒后再试",
                     wait.as_secs()
@@ -103,7 +114,7 @@ pub fn unlock_cooldown(state: State<AppState>) -> u64 {
 }
 
 fn remaining_cooldown(state: &State<AppState>) -> Option<u64> {
-    let until = state.unlock_locked_until.lock().unwrap();
+    let until = state.unlock_locked_until.lock().unwrap_or_else(|e| e.into_inner());
     let t = (*until)?;
     let now = Instant::now();
     if now < t {
@@ -116,7 +127,7 @@ fn remaining_cooldown(state: &State<AppState>) -> Option<u64> {
 #[tauri::command]
 pub fn lock(state: State<AppState>) -> Result<(), String> {
     {
-        let mut lock = state.session.lock().unwrap();
+        let mut lock = state.session.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(session) = lock.as_mut() {
             session.log_event("locked", "手动锁定");
         }
@@ -132,7 +143,7 @@ pub fn lock(state: State<AppState>) -> Result<(), String> {
 /// If the user has copied anything else in the meantime, leave it alone.
 /// Called from both the manual `lock` command and the background auto-lock.
 pub fn clear_clipboard_guard(state: &AppState) {
-    let secret = state.clip_secret.lock().unwrap().take();
+    let secret = state.clip_secret.lock().unwrap_or_else(|e| e.into_inner()).take();
     let Some(mut secret) = secret else { return };
     std::thread::spawn(move || {
         if let Ok(mut cb) = arboard::Clipboard::new() {
@@ -157,7 +168,7 @@ fn set_clipboard(text: String) -> Result<(), String> {
 pub fn copy_username(entry_id: String, state: State<AppState>) -> Result<(), String> {
     touch(&state);
     let (username, title) = {
-        let lock = state.session.lock().unwrap();
+        let lock = state.session.lock().unwrap_or_else(|e| e.into_inner());
         let session = lock.as_ref().ok_or("vault is locked")?;
         let username = session.username_of(&entry_id)?;
         let title = session.title_of(&entry_id)?;
@@ -165,7 +176,7 @@ pub fn copy_username(entry_id: String, state: State<AppState>) -> Result<(), Str
     };
     set_clipboard(username)?;
     {
-        let mut lock = state.session.lock().unwrap();
+        let mut lock = state.session.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(session) = lock.as_mut() {
             session.log_event("username_copied", &format!("复制用户名：{title}"));
         }
@@ -176,7 +187,7 @@ pub fn copy_username(entry_id: String, state: State<AppState>) -> Result<(), Str
 #[tauri::command]
 pub fn list_entries(state: State<AppState>) -> Result<Vec<EntryMeta>, String> {
     touch(&state);
-    let lock = state.session.lock().unwrap();
+    let lock = state.session.lock().unwrap_or_else(|e| e.into_inner());
     let session = lock.as_ref().ok_or("vault is locked")?;
     Ok(session.metas())
 }
@@ -185,7 +196,7 @@ pub fn list_entries(state: State<AppState>) -> Result<Vec<EntryMeta>, String> {
 #[tauri::command]
 pub fn list_audit_logs(state: State<AppState>) -> Result<Vec<AuditEvent>, String> {
     touch(&state);
-    let lock = state.session.lock().unwrap();
+    let lock = state.session.lock().unwrap_or_else(|e| e.into_inner());
     let session = lock.as_ref().ok_or("vault is locked")?;
     Ok(session.logs())
 }
@@ -193,7 +204,7 @@ pub fn list_audit_logs(state: State<AppState>) -> Result<Vec<AuditEvent>, String
 #[tauri::command]
 pub fn get_password(entry_id: String, state: State<AppState>) -> Result<String, String> {
     touch(&state);
-    let lock = state.session.lock().unwrap();
+    let lock = state.session.lock().unwrap_or_else(|e| e.into_inner());
     let session = lock.as_ref().ok_or("vault is locked")?;
     session.password_of(&entry_id)
 }
@@ -201,15 +212,9 @@ pub fn get_password(entry_id: String, state: State<AppState>) -> Result<String, 
 #[tauri::command]
 pub fn add_entry(entry: EntryInput, state: State<AppState>) -> Result<EntryMeta, String> {
     touch(&state);
-    if entry.title.len() > 200 {
-        return Err("标题不能超过 200 个字符".into());
-    }
-    if entry.password.len() > 1000 {
-        return Err("密码不能超过 1000 个字符".into());
-    }
-    let mut lock = state.session.lock().unwrap();
+    let mut lock = state.session.lock().unwrap_or_else(|e| e.into_inner());
     let session = lock.as_mut().ok_or("vault is locked")?;
-    Ok(session.add(entry))
+    session.add(entry)
 }
 
 #[tauri::command]
@@ -219,13 +224,7 @@ pub fn update_entry(
     state: State<AppState>,
 ) -> Result<(), String> {
     touch(&state);
-    if entry.title.len() > 200 {
-        return Err("标题不能超过 200 个字符".into());
-    }
-    if !entry.password.is_empty() && entry.password.len() > 1000 {
-        return Err("密码不能超过 1000 个字符".into());
-    }
-    let mut lock = state.session.lock().unwrap();
+    let mut lock = state.session.lock().unwrap_or_else(|e| e.into_inner());
     let session = lock.as_mut().ok_or("vault is locked")?;
     session.update(&entry_id, entry)
 }
@@ -237,7 +236,19 @@ pub fn change_master_password(
     state: State<AppState>,
 ) -> Result<(), String> {
     touch(&state);
-    crate::vault::change_password(&old_password, &new_password)
+    if new_password.len() < 8 {
+        return Err("新密码至少 8 位".into());
+    }
+    // Rewrite vault file under new credentials.
+    crate::vault::change_password(&old_password, &new_password)?;
+    // Replace the active session so subsequent persists use the new key,
+    // not the old one still held in memory.
+    let mut new_session = crate::vault::load(&new_password)
+        .map_err(|e| format!("密码已更改但重新加载失败：{e}"))?;
+    new_session.log_event("master_password_changed", "修改主密码");
+    let mut lock = state.session.lock().unwrap_or_else(|e| e.into_inner());
+    *lock = Some(new_session);
+    Ok(())
 }
 
 /// Returns (current_vault_dir: String, is_custom: bool).
@@ -256,7 +267,7 @@ pub fn set_vault_location(
     state: State<AppState>,
 ) -> Result<(), String> {
     // Require the vault to be locked so we're not moving a file that's in use.
-    let lock = state.session.lock().unwrap();
+    let lock = state.session.lock().unwrap_or_else(|e| e.into_inner());
     if lock.is_some() {
         return Err("请先锁定密码库，再更改存储目录".into());
     }
@@ -270,7 +281,7 @@ pub fn reset_vault_location(
     delete_custom: bool,
     state: State<AppState>,
 ) -> Result<(), String> {
-    let lock = state.session.lock().unwrap();
+    let lock = state.session.lock().unwrap_or_else(|e| e.into_inner());
     if lock.is_some() {
         return Err("请先锁定密码库，再更改存储目录".into());
     }
@@ -282,7 +293,7 @@ pub fn reset_vault_location(
 #[tauri::command]
 pub fn rename_tag(old: String, new: String, state: State<AppState>) -> Result<(), String> {
     touch(&state);
-    let mut lock = state.session.lock().unwrap();
+    let mut lock = state.session.lock().unwrap_or_else(|e| e.into_inner());
     let session = lock.as_mut().ok_or("vault is locked")?;
     session.rename_tag(&old, &new)
 }
@@ -291,7 +302,7 @@ pub fn rename_tag(old: String, new: String, state: State<AppState>) -> Result<()
 #[tauri::command]
 pub fn delete_tag(tag: String, state: State<AppState>) -> Result<(), String> {
     touch(&state);
-    let mut lock = state.session.lock().unwrap();
+    let mut lock = state.session.lock().unwrap_or_else(|e| e.into_inner());
     let session = lock.as_mut().ok_or("vault is locked")?;
     session.delete_tag(&tag)
 }
@@ -299,7 +310,7 @@ pub fn delete_tag(tag: String, state: State<AppState>) -> Result<(), String> {
 #[tauri::command]
 pub fn delete_entry(entry_id: String, state: State<AppState>) -> Result<(), String> {
     touch(&state);
-    let mut lock = state.session.lock().unwrap();
+    let mut lock = state.session.lock().unwrap_or_else(|e| e.into_inner());
     let session = lock.as_mut().ok_or("vault is locked")?;
     session.delete(&entry_id)
 }
@@ -323,7 +334,7 @@ pub fn default_export_path(format: String) -> String {
 pub fn export_vault(format: String, path: String, state: State<AppState>) -> Result<u32, String> {
     touch(&state);
     let entries = {
-        let lock = state.session.lock().unwrap();
+        let lock = state.session.lock().unwrap_or_else(|e| e.into_inner());
         let session = lock.as_ref().ok_or("vault is locked")?;
         session.all_entries()
     };
@@ -335,7 +346,7 @@ pub fn export_vault(format: String, path: String, state: State<AppState>) -> Res
     let count = entries.len() as u32;
     std::fs::write(&path, content.as_bytes()).map_err(|e| format!("写入文件失败：{e}"))?;
     {
-        let mut lock = state.session.lock().unwrap();
+        let mut lock = state.session.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(s) = lock.as_mut() {
             s.log_event("exported", &format!("导出 {count} 条条目（{format}）至 {path}"));
         }
@@ -357,7 +368,7 @@ pub fn import_vault(format: String, path: String, state: State<AppState>) -> Res
     let mut skipped = 0u32;
     let mut errors: Vec<String> = Vec::new();
     {
-        let mut lock = state.session.lock().unwrap();
+        let mut lock = state.session.lock().unwrap_or_else(|e| e.into_inner());
         let session = lock.as_mut().ok_or("vault is locked")?;
         for row in rows {
             match row {
@@ -437,7 +448,7 @@ pub fn generate_password(opts: GenerateOptions) -> Result<String, String> {
 pub fn copy_password(entry_id: String, state: State<AppState>) -> Result<(), String> {
     touch(&state);
     let (password, title) = {
-        let lock = state.session.lock().unwrap();
+        let lock = state.session.lock().unwrap_or_else(|e| e.into_inner());
         let session = lock.as_ref().ok_or("vault is locked")?;
         let password = session.password_of(&entry_id)?;
         let title = session.title_of(&entry_id)?;
@@ -446,22 +457,32 @@ pub fn copy_password(entry_id: String, state: State<AppState>) -> Result<(), Str
 
     set_clipboard(password.clone())?;
 
+    // Snapshot for the guarded 30-second clear (borrowed before the move below).
+    let clip_check = password.clone();
+
     // Remember what we placed so lock can conditionally clear it.
-    *state.clip_secret.lock().unwrap() = Some(password);
+    *state.clip_secret.lock().unwrap_or_else(|e| e.into_inner()) = Some(password);
 
     {
-        let mut lock = state.session.lock().unwrap();
+        let mut lock = state.session.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(session) = lock.as_mut() {
             session.log_event("password_copied", &format!("复制密码：{title}"));
         }
     }
 
-    // Clear clipboard after 30 seconds in a background thread.
+    // Clear clipboard after 30 seconds only if it still holds what we placed.
     std::thread::spawn(move || {
+        use zeroize::Zeroize;
+        let mut clip_check = clip_check;
         std::thread::sleep(std::time::Duration::from_secs(30));
         if let Ok(mut cb) = arboard::Clipboard::new() {
-            let _ = cb.set_text("");
+            if let Ok(current) = cb.get_text() {
+                if current == clip_check {
+                    let _ = cb.set_text("");
+                }
+            }
         }
+        clip_check.zeroize();
     });
 
     Ok(())

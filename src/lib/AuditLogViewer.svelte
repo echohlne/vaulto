@@ -26,6 +26,8 @@
     master_password_changed:'修改主密码',
     tag_renamed:            '重命名标签',
     tag_deleted:            '删除标签',
+    exported:               '导出条目',
+    imported:               '导入条目',
   };
 
   function actionLabel(code: string): string {
@@ -40,19 +42,29 @@
       .map(a => ({ value: a, label: actionLabel(a) })),
   ]);
 
+  // Parse a YYYY-MM-DD date string as local midnight (not UTC).
+  function localDayStart(s: string): number {
+    const [y, m, d] = s.split('-').map(Number);
+    return new Date(y, m - 1, d).getTime();
+  }
+  function localDayEnd(s: string): number {
+    const [y, m, d] = s.split('-').map(Number);
+    return new Date(y, m - 1, d, 23, 59, 59, 999).getTime();
+  }
+
   // All logs already in reverse-chronological order (newest first).
   let filtered = $derived.by(() => {
     let result = [...logs].reverse(); // newest first
     if (filterAction !== 'all') result = result.filter(l => l.action === filterAction);
     if (filterDateFrom) {
-      const from = new Date(filterDateFrom).getTime();
+      const from = localDayStart(filterDateFrom);
       result = result.filter(l => {
         if (!l.ts.startsWith('unix:')) return true;
         return parseInt(l.ts.slice(5)) * 1000 >= from;
       });
     }
     if (filterDateTo) {
-      const to = new Date(filterDateTo).getTime() + 86_400_000; // inclusive day
+      const to = localDayEnd(filterDateTo);
       result = result.filter(l => {
         if (!l.ts.startsWith('unix:')) return true;
         return parseInt(l.ts.slice(5)) * 1000 <= to;

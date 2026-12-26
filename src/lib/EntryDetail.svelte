@@ -85,6 +85,11 @@
 
   // Hide when the entry changes (user navigates to another entry).
   $effect(() => { entry.id; hidePassword(); });
+
+  // Clean up timer on component destroy so plaintext is never left in memory.
+  $effect(() => {
+    return () => hidePassword();
+  });
 </script>
 
 <article class="detail">

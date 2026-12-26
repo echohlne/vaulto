@@ -40,7 +40,9 @@
     const tagMap = new Map<string, EntryMeta[]>();
     const untagged: EntryMeta[] = [];
     for (const e of filtered) {
-      const tags = e.tags ?? [];
+      // Deduplicate tags per entry so a duplicated tag can never push the
+      // same entry twice into one group (Svelte each-key duplicate crash).
+      const tags = [...new Set(e.tags ?? [])];
       if (tags.length === 0) {
         untagged.push(e);
       } else {

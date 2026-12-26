@@ -45,40 +45,38 @@ fn csv_field(s: &str) -> String {
 /// RFC-4180-ish CSV parser.
 /// Handles quoted fields with embedded commas / newlines / `""` escaped quotes,
 /// CRLF and LF line endings, and an optional UTF-8 BOM.
+/// Iterates over chars (not bytes) so non-ASCII UTF-8 is preserved correctly.
 pub fn parse_csv(content: &str) -> Vec<Vec<String>> {
     let content = content.strip_prefix('\u{FEFF}').unwrap_or(content);
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut row: Vec<String> = Vec::new();
     let mut field = String::new();
     let mut in_quotes = false;
-    let bytes = content.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
+    let mut chars = content.chars().peekable();
+    while let Some(c) = chars.next() {
         if in_quotes {
-            if b == b'"' {
-                if i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
                     field.push('"');
-                    i += 2;
-                    continue;
+                } else {
+                    in_quotes = false;
                 }
-                in_quotes = false;
             } else {
-                field.push(b as char);
+                field.push(c);
             }
         } else {
-            match b {
-                b'"' => in_quotes = true,
-                b',' => row.push(std::mem::take(&mut field)),
-                b'\r' => { /* CR skipped; \n follows for CRLF */ }
-                b'\n' => {
+            match c {
+                '"' => in_quotes = true,
+                ',' => row.push(std::mem::take(&mut field)),
+                '\r' => { /* skip; \n follows for CRLF */ }
+                '\n' => {
                     row.push(std::mem::take(&mut field));
                     rows.push(std::mem::take(&mut row));
                 }
-                _ => field.push(b as char),
+                _ => field.push(c),
             }
         }
-        i += 1;
     }
     if !field.is_empty() || !row.is_empty() {
         row.push(field);
@@ -196,11 +194,14 @@ pub fn parse_onepassword(content: &str) -> Vec<Result<ImportRow, String>> {
             continue;
         }
         let tags_raw = get(&row, idx_tags);
-        let tags: Vec<String> = tags_raw
-            .split(';')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
+        let tags: Vec<String> = {
+            let mut seen = std::collections::HashSet::new();
+            tags_raw
+                .split(';')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && seen.insert(s.clone()))
+                .collect()
+        };
         results.push(Ok(ImportRow {
             title,
             username: get(&row, idx_user),
@@ -267,6 +268,26 @@ mod tests {
         let row = rows[0].as_ref().unwrap();
         assert_eq!(row.title, "My, \"Big\" Title");
         assert_eq!(row.password, "pa$$,word\"!");
+    }
+
+    #[test]
+    fn roundtrip_chinese_text() {
+        // Non-ASCII UTF-8 must survive export → parse intact.
+        let csv = export_bitwarden(&[entry("知乎", "用户@example.com", "密码123！")]);
+        let rows = parse_bitwarden(&csv);
+        let row = rows[0].as_ref().unwrap();
+        assert_eq!(row.title, "知乎");
+        assert_eq!(row.username, "用户@example.com");
+        assert_eq!(row.password, "密码123！");
+    }
+
+    #[test]
+    fn onepassword_import_dedupes_tags() {
+        // Duplicate tags in the Tags column must not produce duplicates.
+        let csv = "Title,Username,Password,URL,Notes,Tags\nT,u,p,,,\"work;work;home\"\n";
+        let rows = parse_onepassword(csv);
+        let row = rows[0].as_ref().unwrap();
+        assert_eq!(row.tags, vec!["work", "home"]);
     }
 
     #[test]

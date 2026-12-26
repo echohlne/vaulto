@@ -77,5 +77,5 @@ pnpm tauri icon icon-source.png
 | M4 · Security hardening | ✅ |
 | M5 · Windows installer | ✅ |
 | Cloud sync (WebDAV) | ⬜ |
-| Import/export (Bitwarden CSV) | ⬜ |
+| Import/export (Bitwarden + 1Password CSV) | ✅ |
 | Windows Hello unlock | ⬜ |
