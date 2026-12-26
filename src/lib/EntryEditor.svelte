@@ -18,6 +18,7 @@
   let url = $state('');
   let notes = $state('');
   let tags = $state<string[]>([]);
+  let totpSecret = $state('');
   let tagDraft = $state('');
   let showPw = $state(false);
   let showGen = $state(false);
@@ -26,12 +27,13 @@
 
   // Populate fields when entry prop is set (new entry = null → empty form).
   $effect(() => {
-    title    = entry?.title    ?? '';
-    username = entry?.username ?? '';
-    url      = entry?.url      ?? '';
-    notes    = entry?.notes    ?? '';
-    tags     = [...(entry?.tags ?? [])];
-    password = '';
+    title      = entry?.title       ?? '';
+    username   = entry?.username    ?? '';
+    url        = entry?.url         ?? '';
+    notes      = entry?.notes       ?? '';
+    tags       = [...(entry?.tags   ?? [])];
+    totpSecret = entry?.totp_secret ?? '';
+    password   = '';
   });
 
   // The effective password that will be sent: trimmed input, or null = keep existing.
@@ -79,9 +81,11 @@
     }
     const input: EntryInput = {
       title: title.trim(),
+      kind: entry?.kind ?? 'login',
       username: username.trim(),
       password: pwTrimmed,
       url: url.trim(),
+      totp_secret: totpSecret.trim(),
       notes,
       tags,
     };
@@ -149,6 +153,13 @@
     {#if showGen}
       <PasswordGenerator onUse={pw => { password = pw; showPw = true; showGen = false; }} />
     {/if}
+
+    <label>
+      <span>TOTP 密钥（可选）</span>
+      <input type="text" bind:value={totpSecret}
+        placeholder="Base32 密钥，如 JBSWY3DPEHPK3PXP"
+        autocomplete="off" />
+    </label>
 
     <label>
       <span>网址</span>

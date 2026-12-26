@@ -20,3 +20,6 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
+
+# Claude Code local settings (permissions config, machine-specific)
+.claude/

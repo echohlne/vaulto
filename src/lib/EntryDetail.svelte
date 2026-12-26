@@ -176,6 +176,17 @@
       </div>
     {/if}
 
+    {#if entry.totp_secret}
+      <div class="field">
+        <dt>TOTP</dt>
+        <dd>
+          <span class="totp-hint">需配合 Authenticator 应用使用</span>
+          <button class="btn-copy-totp" onclick={() => navigator.clipboard.writeText(entry.totp_secret)}
+            title="复制 TOTP 密钥">复制密钥</button>
+        </dd>
+      </div>
+    {/if}
+
     {#if entry.notes}
       <div class="field">
         <dt>备注</dt>
@@ -281,6 +292,14 @@
   .btn-copy-pw:disabled { cursor: not-allowed; opacity: .6; }
   .btn-copy-pw.copied { background: #dcfce7; border-color: #16a34a; color: #16a34a; }
   .btn-copy-pw.errored { background: #fee2e2; border-color: #dc2626; color: #dc2626; }
+  .totp-hint { font-size: .78rem; color: #94a3b8; }
+  .btn-copy-totp {
+    padding: .3rem .75rem; border: 1px solid #cbd5e1;
+    border-radius: 6px; cursor: pointer; font-size: .82rem;
+    background: #f8f9fa; transition: background .1s, border-color .1s;
+  }
+  .btn-copy-totp:hover { background: #e0e7ff; border-color: #2563eb; color: #2563eb; }
+  .btn-copy-totp:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
   a { color: #2563eb; text-decoration: none; word-break: break-all; }
   a:hover { text-decoration: underline; }
   .meta { font-size: .75rem; color: #9ca3af; margin: 0; }

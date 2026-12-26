@@ -103,13 +103,35 @@ impl AuditEvent {
     }
 }
 
+/// Entry kind. New variants may be added in future versions;
+/// unknown variants round-trip safely as `Unknown` via `#[serde(other)]`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryKind {
+    Login,
+    #[serde(other)]
+    Unknown,
+}
+
+impl Default for EntryKind {
+    fn default() -> Self {
+        EntryKind::Login
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Entry {
     pub id: String,
     pub title: String,
+    #[serde(default)]
+    pub kind: EntryKind,
+    // Login fields (always present for Login kind)
     pub username: String,
     pub password: String,
     pub url: String,
+    // TOTP secret (RFC 4648 base32 seed, empty = none)
+    #[serde(default)]
+    pub totp_secret: String,
     pub notes: String,
     #[serde(default)]
     pub tags: Vec<String>,
@@ -122,8 +144,12 @@ pub struct Entry {
 pub struct EntryMeta {
     pub id: String,
     pub title: String,
+    #[serde(default)]
+    pub kind: EntryKind,
     pub username: String,
     pub url: String,
+    #[serde(default)]
+    pub totp_secret: String,
     pub notes: String,
     #[serde(default)]
     pub tags: Vec<String>,
@@ -136,8 +162,10 @@ impl From<&Entry> for EntryMeta {
         EntryMeta {
             id: e.id.clone(),
             title: e.title.clone(),
+            kind: e.kind.clone(),
             username: e.username.clone(),
             url: e.url.clone(),
+            totp_secret: e.totp_secret.clone(),
             notes: e.notes.clone(),
             tags: e.tags.clone(),
             created_at: e.created_at.clone(),
@@ -149,9 +177,13 @@ impl From<&Entry> for EntryMeta {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EntryInput {
     pub title: String,
+    #[serde(default)]
+    pub kind: EntryKind,
     pub username: String,
     pub password: String,
     pub url: String,
+    #[serde(default)]
+    pub totp_secret: String,
     pub notes: String,
     #[serde(default)]
     pub tags: Vec<String>,

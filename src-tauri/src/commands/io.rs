@@ -100,9 +100,11 @@ pub fn import_vault(
                 Ok(r) => {
                     session.add_silent(EntryInput {
                         title: r.title,
+                        kind: Default::default(),
                         username: r.username,
                         password: r.password,
                         url: r.url,
+                        totp_secret: r.totp_secret,
                         notes: r.notes,
                         tags: r.tags,
                     });

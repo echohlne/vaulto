@@ -4,8 +4,10 @@ import { invoke } from "@tauri-apps/api/core";
 export interface EntryMeta {
   id: string;
   title: string;
+  kind: string;
   username: string;
   url: string;
+  totp_secret: string;
   notes: string;
   tags: string[];
   created_at: string;
@@ -14,9 +16,11 @@ export interface EntryMeta {
 
 export interface EntryInput {
   title: string;
+  kind: string;
   username: string;
   password: string;
   url: string;
+  totp_secret: string;
   notes: string;
   tags: string[];
 }

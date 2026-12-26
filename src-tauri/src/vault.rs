@@ -504,9 +504,11 @@ impl VaultSession {
         let entry = Entry {
             id: uuid::Uuid::new_v4().to_string(),
             title: input.title,
+            kind: input.kind,
             username: input.username,
             password: input.password,
             url: input.url,
+            totp_secret: input.totp_secret,
             notes: input.notes,
             tags: input.tags,
             created_at: now.clone(),
@@ -543,9 +545,11 @@ impl VaultSession {
         let entry = Entry {
             id: uuid::Uuid::new_v4().to_string(),
             title: input.title,
+            kind: input.kind,
             username: input.username,
             password: input.password,
             url: input.url,
+            totp_secret: input.totp_secret,
             notes: input.notes,
             tags: input.tags,
             created_at: now.clone(),
@@ -570,6 +574,7 @@ impl VaultSession {
             .find(|e| e.id == id)
             .ok_or("entry not found")?;
         entry.title = input.title.clone();
+        entry.kind = input.kind;
         entry.username = input.username;
         // Empty password on edit means "keep the existing one" — the UI never
         // re-fetches the secret into the form.
@@ -577,6 +582,7 @@ impl VaultSession {
             entry.password = input.password;
         }
         entry.url = input.url;
+        entry.totp_secret = input.totp_secret;
         entry.notes = input.notes;
         entry.tags = input.tags;
         entry.updated_at = now_iso();
@@ -718,6 +724,8 @@ mod tests {
         let mut s = load_at(&paths, "pw").unwrap();
         assert_eq!(s.revision(), 1); // initial create writes rev 1
         s.add(EntryInput {
+            kind: Default::default(),
+            totp_secret: String::new(),
             title: "A".into(),
             username: "u".into(),
             password: "p".into(),
@@ -728,6 +736,8 @@ mod tests {
         .unwrap();
         assert_eq!(s.revision(), 2);
         s.add(EntryInput {
+            kind: Default::default(),
+            totp_secret: String::new(),
             title: "B".into(),
             username: "u".into(),
             password: "p".into(),
@@ -756,6 +766,8 @@ mod tests {
         create_at(&paths, "old").unwrap();
         let mut s = load_at(&paths, "old").unwrap();
         s.add(EntryInput {
+            kind: Default::default(),
+            totp_secret: String::new(),
             title: "X".into(),
             username: "u".into(),
             password: "p".into(),
@@ -837,6 +849,8 @@ mod tests {
         let mut s = load_at(&paths, "pw").unwrap();
         let meta = s
             .add(EntryInput {
+                kind: Default::default(),
+                totp_secret: String::new(),
                 title: "GitHub".into(),
                 username: "u".into(),
                 password: "secret".into(),
@@ -857,6 +871,8 @@ mod tests {
         let mut s = load_at(&paths, "pw").unwrap();
         let meta = s
             .add(EntryInput {
+                kind: Default::default(),
+                totp_secret: String::new(),
                 title: "Old".into(),
                 username: "u".into(),
                 password: "p".into(),
@@ -868,6 +884,8 @@ mod tests {
         s.update(
             &meta.id,
             EntryInput {
+                kind: Default::default(),
+                totp_secret: String::new(),
                 title: "New".into(),
                 username: "u".into(),
                 password: "p2".into(),
@@ -889,6 +907,8 @@ mod tests {
         let mut s = load_at(&paths, "pw").unwrap();
         let meta = s
             .add(EntryInput {
+                kind: Default::default(),
+                totp_secret: String::new(),
                 title: "X".into(),
                 username: "u".into(),
                 password: "p".into(),
@@ -908,6 +928,8 @@ mod tests {
         let mut s = load_at(&paths, "pw").unwrap();
         let meta = s
             .add(EntryInput {
+                kind: Default::default(),
+                totp_secret: String::new(),
                 title: "T".into(),
                 username: "u".into(),
                 password: "original".into(),
@@ -919,6 +941,8 @@ mod tests {
         s.update(
             &meta.id,
             EntryInput {
+                kind: Default::default(),
+                totp_secret: String::new(),
                 title: "T2".into(),
                 username: "u".into(),
                 password: "".into(),
@@ -943,6 +967,8 @@ mod tests {
         create_at(&paths, "pw").unwrap();
         let mut s = load_at(&paths, "pw").unwrap();
         s.add(EntryInput {
+            kind: Default::default(),
+            totp_secret: String::new(),
             title: "T".into(),
             username: "u".into(),
             password: "p".into(),
@@ -953,6 +979,38 @@ mod tests {
         .unwrap();
         let s2 = load_at(&paths, "pw").unwrap();
         assert_eq!(s2.entries[0].tags, vec!["work"]);
+    }
+
+    #[test]
+    fn entry_kind_defaults_to_login() {
+        // JSON without kind/totp_secret fields (legacy vault data) must
+        // deserialize with kind = Login and an empty TOTP secret.
+        let json = br#"{"id":"1","title":"T","username":"u","password":"p","url":"","notes":"","tags":[],"created_at":"unix:0","updated_at":"unix:0"}"#;
+        let e: crate::entry::Entry = serde_json::from_slice(json).unwrap();
+        assert_eq!(e.kind, crate::entry::EntryKind::Login);
+        assert_eq!(e.totp_secret, "");
+    }
+
+    #[test]
+    fn totp_secret_roundtrip() {
+        let paths = tmp_paths();
+        create_at(&paths, "pw").unwrap();
+        let mut s = load_at(&paths, "pw").unwrap();
+        s.add(EntryInput {
+            kind: Default::default(),
+            totp_secret: "JBSWY3DPEHPK3PXP".into(),
+            title: "TOTP".into(),
+            username: "u".into(),
+            password: "p".into(),
+            url: "".into(),
+            notes: "".into(),
+            tags: vec![],
+        })
+        .unwrap();
+        drop(s);
+        let s2 = load_at(&paths, "pw").unwrap();
+        assert_eq!(s2.entries[0].totp_secret, "JBSWY3DPEHPK3PXP");
+        assert_eq!(s2.entries[0].kind, crate::entry::EntryKind::Login);
     }
 
     #[test]
@@ -972,6 +1030,8 @@ mod tests {
         create_at(&paths, "pw").unwrap();
         let mut s = load_at(&paths, "pw").unwrap();
         s.add(EntryInput {
+            kind: Default::default(),
+            totp_secret: String::new(),
             title: "A".into(),
             username: "u".into(),
             password: "p".into(),

@@ -2,7 +2,7 @@
 ///
 /// Supported formats:
 ///   - Bitwarden CSV  (folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp)
-///   - 1Password CSV  (Title,Username,Password,URL,Notes,Tags)
+///   - 1Password CSV  (Title,Username,Password,URL,Notes,Tags,OTPAuth)
 ///
 /// No external CSV crate — the parser handles quoted fields (embedded commas,
 /// newlines, `""` escaping) and both CRLF and LF line endings.
@@ -20,6 +20,7 @@ pub struct ImportRow {
     pub url: String,
     pub notes: String,
     pub tags: Vec<String>,
+    pub totp_secret: String,
 }
 
 /// Summary returned to the frontend after an import.
@@ -93,13 +94,14 @@ pub fn export_bitwarden(entries: &[Entry]) -> String {
     );
     for e in entries {
         out.push_str(&format!(
-            ",0,login,{},{},{},0,{},{},{},\n",
+            ",0,login,{},{},{},0,{},{},{},{}\n",
             csv_field(&e.title),
             csv_field(&e.notes),
             csv_field(""),
             csv_field(&e.url),
             csv_field(&e.username),
             csv_field(&e.password),
+            csv_field(&e.totp_secret),
         ));
     }
     out
@@ -123,6 +125,7 @@ pub fn parse_bitwarden(content: &str) -> Vec<Result<ImportRow, String>> {
     let idx_user = col("login_username");
     let idx_pass = col("login_password");
     let idx_type = col("type");
+    let idx_totp = col("login_totp");
     let get = |row: &[String], idx: Option<usize>| -> String {
         idx.and_then(|i| row.get(i))
             .map(|s| s.trim().to_string())
@@ -154,26 +157,28 @@ pub fn parse_bitwarden(content: &str) -> Vec<Result<ImportRow, String>> {
             url: get(&row, idx_uri),
             notes: get(&row, idx_notes),
             tags: vec![],
+            totp_secret: get(&row, idx_totp),
         }));
     }
     results
 }
 
 // ── 1Password CSV ───────────────────────────────────────────────────────────
-// Title,Username,Password,URL,Notes,Tags   (Tags are semicolon-separated)
+// Title,Username,Password,URL,Notes,Tags,OTPAuth   (Tags semicolon-separated)
 
 pub fn export_onepassword(entries: &[Entry]) -> String {
-    let mut out = String::from("Title,Username,Password,URL,Notes,Tags\n");
+    let mut out = String::from("Title,Username,Password,URL,Notes,Tags,OTPAuth\n");
     for e in entries {
         let tags = e.tags.join(";");
         out.push_str(&format!(
-            "{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{}\n",
             csv_field(&e.title),
             csv_field(&e.username),
             csv_field(&e.password),
             csv_field(&e.url),
             csv_field(&e.notes),
             csv_field(&tags),
+            csv_field(&e.totp_secret),
         ));
     }
     out
@@ -197,6 +202,7 @@ pub fn parse_onepassword(content: &str) -> Vec<Result<ImportRow, String>> {
     let idx_url = col("url");
     let idx_notes = col("notes");
     let idx_tags = col("tags");
+    let idx_otp = col("otpauth");
     let get = |row: &[String], idx: Option<usize>| -> String {
         idx.and_then(|i| row.get(i))
             .map(|s| s.trim().to_string())
@@ -228,6 +234,7 @@ pub fn parse_onepassword(content: &str) -> Vec<Result<ImportRow, String>> {
             url: get(&row, idx_url),
             notes: get(&row, idx_notes),
             tags,
+            totp_secret: get(&row, idx_otp),
         }));
     }
     results
@@ -238,14 +245,17 @@ pub fn parse_onepassword(content: &str) -> Vec<Result<ImportRow, String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entry::EntryKind;
 
     fn entry(title: &str, username: &str, password: &str) -> Entry {
         Entry {
             id: "1".into(),
             title: title.into(),
+            kind: EntryKind::Login,
             username: username.into(),
             password: password.into(),
             url: "https://example.com".into(),
+            totp_secret: String::new(),
             notes: "note".into(),
             tags: vec![],
             created_at: "unix:0".into(),
@@ -296,7 +306,6 @@ mod tests {
 
     #[test]
     fn roundtrip_chinese_text() {
-        // Non-ASCII UTF-8 must survive export → parse intact.
         let csv = export_bitwarden(&[entry("知乎", "用户@example.com", "密码123！")]);
         let rows = parse_bitwarden(&csv);
         let row = rows[0].as_ref().unwrap();
@@ -306,9 +315,28 @@ mod tests {
     }
 
     #[test]
+    fn bitwarden_roundtrip_totp() {
+        let mut e = entry("GitHub", "u", "pw");
+        e.totp_secret = "JBSWY3DPEHPK3PXP".into();
+        let csv = export_bitwarden(&[e]);
+        let rows = parse_bitwarden(&csv);
+        let row = rows[0].as_ref().unwrap();
+        assert_eq!(row.totp_secret, "JBSWY3DPEHPK3PXP");
+    }
+
+    #[test]
+    fn onepassword_roundtrip_totp() {
+        let mut e = entry("GitHub", "u", "pw");
+        e.totp_secret = "JBSWY3DPEHPK3PXP".into();
+        let csv = export_onepassword(&[e]);
+        let rows = parse_onepassword(&csv);
+        let row = rows[0].as_ref().unwrap();
+        assert_eq!(row.totp_secret, "JBSWY3DPEHPK3PXP");
+    }
+
+    #[test]
     fn onepassword_import_dedupes_tags() {
-        // Duplicate tags in the Tags column must not produce duplicates.
-        let csv = "Title,Username,Password,URL,Notes,Tags\nT,u,p,,,\"work;work;home\"\n";
+        let csv = "Title,Username,Password,URL,Notes,Tags,OTPAuth\nT,u,p,,,\"work;work;home\",\n";
         let rows = parse_onepassword(csv);
         let row = rows[0].as_ref().unwrap();
         assert_eq!(row.tags, vec!["work", "home"]);
@@ -336,7 +364,8 @@ mod tests {
 
     #[test]
     fn empty_title_skipped() {
-        let csv = "Title,Username,Password,URL,Notes,Tags\n,User,pw,,,\nGood,User,pw,,,\n";
+        let csv =
+            "Title,Username,Password,URL,Notes,Tags,OTPAuth\n,User,pw,,,,\nGood,User,pw,,,,\n";
         let rows = parse_onepassword(csv);
         assert_eq!(rows.len(), 2);
         assert!(rows[0].is_err());
