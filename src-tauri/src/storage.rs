@@ -1,0 +1,148 @@
+// storage.rs — injectable path + IO layer for the vault file and its config.
+//
+// Every disk touch (config read/write, vault read/write/backup) goes through
+// VaultPaths so tests can point both at temp directories, and so atomic-write
+// semantics (tmp + fsync + bak + rename) live in exactly one place.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// Unencrypted sidecar config. Lives next to the DEFAULT vault directory —
+/// never inside the custom directory — so the app can always find it.
+#[derive(Debug, Serialize, Deserialize, Default)]
+pub struct VaultoConfig {
+    pub vault_dir: Option<String>,
+}
+
+fn app_base() -> PathBuf {
+    dirs::data_dir()
+        .or_else(dirs::home_dir)
+        .expect("cannot resolve appdata dir")
+}
+
+fn default_config_path() -> PathBuf {
+    let dir = app_base().join("Vaulto");
+    fs::create_dir_all(&dir).expect("create vault dir");
+    dir.join("config.json")
+}
+
+fn default_vault_dir() -> PathBuf {
+    let dir = app_base().join("Vaulto");
+    fs::create_dir_all(&dir).expect("create vault dir");
+    dir
+}
+
+/// The default vault.enc location (used by reset_vault_dir to move a custom
+/// vault back home).
+pub fn default_vault_file() -> PathBuf {
+    default_vault_dir().join("vault.enc")
+}
+
+fn read_config_at(path: &Path) -> VaultoConfig {
+    if !path.exists() {
+        return VaultoConfig::default();
+    }
+    let raw = fs::read_to_string(path).unwrap_or_default();
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn write_config_at(path: &Path, cfg: &VaultoConfig) -> Result<(), String> {
+    let raw = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    {
+        let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        f.write_all(raw.as_bytes()).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+    }
+    fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+/// Injectable bundle of every path the vault layer touches.
+/// `vault` points at vault.enc; `config` points at the unencrypted sidecar
+/// config.json (which always lives beside the DEFAULT directory, never inside
+/// a custom vault directory, so it can always be found).
+pub struct VaultPaths {
+    vault: PathBuf,
+    config: PathBuf,
+}
+
+impl VaultPaths {
+    /// Paths for tests / explicit injection.
+    pub fn new(vault: impl Into<PathBuf>, config: impl Into<PathBuf>) -> Self {
+        Self {
+            vault: vault.into(),
+            config: config.into(),
+        }
+    }
+
+    /// Resolve the real on-disk locations: read config.json from the default
+    /// directory, honouring a custom vault_dir override when one is set and
+    /// still reachable (falling back to the default directory otherwise,
+    /// preserving the pre-existing behaviour).
+    pub fn resolve_default() -> Self {
+        let config = default_config_path();
+        let cfg = read_config_at(&config);
+        let dir = match cfg.vault_dir.filter(|s| !s.is_empty()) {
+            Some(custom) if fs::create_dir_all(&custom).is_ok() => PathBuf::from(custom),
+            _ => default_vault_dir(),
+        };
+        Self {
+            vault: dir.join("vault.enc"),
+            config,
+        }
+    }
+
+    /// Vault path inside an explicit directory; config stays at the default.
+    pub fn for_dir(dir: &Path) -> Self {
+        let _ = fs::create_dir_all(dir);
+        Self {
+            vault: dir.join("vault.enc"),
+            config: default_config_path(),
+        }
+    }
+
+    pub fn vault(&self) -> &Path {
+        &self.vault
+    }
+
+    pub fn config(&self) -> &Path {
+        &self.config
+    }
+
+    pub fn bak_path(&self) -> PathBuf {
+        self.vault.with_extension("enc.bak")
+    }
+
+    pub fn read_config(&self) -> VaultoConfig {
+        read_config_at(&self.config)
+    }
+
+    pub fn write_config(&self, cfg: &VaultoConfig) -> Result<(), String> {
+        write_config_at(&self.config, cfg)
+    }
+
+    pub fn read_blob(&self) -> Result<Vec<u8>, String> {
+        fs::read(&self.vault).map_err(|e| e.to_string())
+    }
+
+    /// Atomic vault write: tmp + fsync, roll the current file into `.bak`,
+    /// then rename tmp over the vault path. A crash at any point leaves
+    /// either the old blob or the new one on disk.
+    pub fn write_blob_atomic(&self, blob: &[u8]) -> Result<(), String> {
+        let tmp = self.vault.with_extension("enc.tmp");
+        let bak = self.bak_path();
+        {
+            let mut f = fs::File::create(&tmp).map_err(|e| format!("写入临时文件失败：{e}"))?;
+            f.write_all(blob)
+                .map_err(|e| format!("写入临时文件失败：{e}"))?;
+            f.sync_all().map_err(|e| format!("同步临时文件失败：{e}"))?;
+        }
+        if self.vault.exists() {
+            fs::copy(&self.vault, &bak).map_err(|e| format!("写入备份失败：{e}"))?;
+        }
+        fs::rename(&tmp, &self.vault).map_err(|e| format!("替换密码库文件失败：{e}"))
+    }
+}

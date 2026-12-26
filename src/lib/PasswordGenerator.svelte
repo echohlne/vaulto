@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api, type GenerateOptions } from './api';
+  import { checkPasswordStrength } from './strength';
 
   let { onUse }: { onUse: (pw: string) => void } = $props();
 
@@ -20,19 +21,7 @@
     }
   }
 
-  function strength(pw: string): { label: string; color: string } {
-    if (!pw) return { label: '', color: '' };
-    const hasUpper = /[A-Z]/.test(pw);
-    const hasLower = /[a-z]/.test(pw);
-    const hasDigit = /[0-9]/.test(pw);
-    const hasSymbol = /[^A-Za-z0-9]/.test(pw);
-    const variety = [hasUpper, hasLower, hasDigit, hasSymbol].filter(Boolean).length;
-    if (pw.length < 8 || variety < 2) return { label: '弱', color: '#dc2626' };
-    if (pw.length < 12 || variety < 3) return { label: '中', color: '#d97706' };
-    return { label: '强', color: '#16a34a' };
-  }
-
-  let sw = $derived(strength(result));
+  let sw = $derived(result ? checkPasswordStrength(result) : { label: '', color: '' });
 </script>
 
 <div class="generator">

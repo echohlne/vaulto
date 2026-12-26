@@ -31,7 +31,15 @@
   };
 
   function actionLabel(code: string): string {
+    // log.label is populated server-side for new events; fall back to the
+    // local map for old vaults that pre-date the label field.
     return ACTION_LABELS[code] ?? code;
+  }
+
+  // For rows already loaded, prefer the stored label (server-side truth);
+  // fall back to the local map so old vaults without the field still work.
+  function rowLabel(log: AuditLog): string {
+    return log.label || ACTION_LABELS[log.action] || log.action;
   }
 
   // Collect distinct action codes from the loaded logs for the filter dropdown.
@@ -140,7 +148,7 @@
                 <td class="col-ts log-ts">{formatTs(log.ts)}</td>
                 <td class="col-action">
                   <span class={['action-badge', `action-${log.action}`].join(' ')}>
-                    {actionLabel(log.action)}
+                    {rowLabel(log)}
                   </span>
                 </td>
                 <td class="col-detail log-detail">{log.detail}</td>

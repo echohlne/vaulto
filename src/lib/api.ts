@@ -86,6 +86,8 @@ export interface AuditLog {
   ts: string;
   action: string;
   detail: string;
+  /** Server-populated label for the action (empty for pre-label vaults). */
+  label?: string;
 }
 
 export interface ImportResult {

@@ -2,25 +2,59 @@ use aes_gcm::{
     aead::{Aead, KeyInit, OsRng},
     Aes256Gcm, Nonce,
 };
-use argon2::{
-    password_hash::rand_core::RngCore,
-    Argon2, Params,
-};
+use argon2::{password_hash::rand_core::RngCore, Argon2, Params};
 
 pub const SALT_LEN: usize = 16;
 pub const NONCE_LEN: usize = 12;
 pub const KEY_LEN: usize = 32;
 
-/// Derive a 256-bit key from master_password + salt using Argon2id.
-/// m=65536 KB, t=3, p=1  — conservative but fast enough for desktop use.
-pub fn derive_key(master_password: &str, salt: &[u8]) -> [u8; KEY_LEN] {
-    let params = Params::new(65536, 3, 1, Some(KEY_LEN)).expect("valid argon2 params");
+/// Serialized Argon2id parameters — written into the v2 vault header so the
+/// KDF cost can be tuned in the future without invalidating existing files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KdfParams {
+    pub m_kib: u32,
+    pub t: u32,
+    pub p: u32,
+}
+
+impl KdfParams {
+    pub const DEFAULT: KdfParams = KdfParams {
+        m_kib: 65536,
+        t: 3,
+        p: 1,
+    };
+}
+
+fn derive_with_params(master_password: &str, salt: &[u8], kdf: &KdfParams) -> [u8; KEY_LEN] {
+    let params = Params::new(kdf.m_kib, kdf.t, kdf.p, Some(KEY_LEN)).expect("valid argon2 params");
     let argon2 = Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
     let mut key = [0u8; KEY_LEN];
     argon2
         .hash_password_into(master_password.as_bytes(), salt, &mut key)
         .expect("argon2 hash");
     key
+}
+
+/// Generate a random 256-bit data encryption key (DEK).
+pub fn random_key() -> [u8; KEY_LEN] {
+    let mut key = [0u8; KEY_LEN];
+    OsRng.fill_bytes(&mut key);
+    key
+}
+
+/// Derive a 256-bit KEK from master_password + salt using the default params.
+/// m=65536 KiB, t=3, p=1 — conservative but fast enough for desktop use.
+pub fn derive_key(master_password: &str, salt: &[u8]) -> [u8; KEY_LEN] {
+    derive_with_params(master_password, salt, &KdfParams::DEFAULT)
+}
+
+/// Derive a 256-bit KEK using header-serialized params (vault format v2).
+pub fn derive_key_with_params(
+    master_password: &str,
+    salt: &[u8],
+    kdf: &KdfParams,
+) -> [u8; KEY_LEN] {
+    derive_with_params(master_password, salt, kdf)
 }
 
 /// Generate a random salt (16 bytes).
@@ -42,7 +76,11 @@ pub fn encrypt(key: &[u8; KEY_LEN], plaintext: &[u8]) -> ([u8; NONCE_LEN], Vec<u
 }
 
 /// Decrypt AES-256-GCM ciphertext. Returns Err on wrong key or tampered data.
-pub fn decrypt(key: &[u8; KEY_LEN], nonce: &[u8; NONCE_LEN], ciphertext: &[u8]) -> Result<Vec<u8>, String> {
+pub fn decrypt(
+    key: &[u8; KEY_LEN],
+    nonce: &[u8; NONCE_LEN],
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, String> {
     let cipher = Aes256Gcm::new_from_slice(key).expect("valid key size");
     let nonce = Nonce::from_slice(nonce);
     cipher
@@ -82,5 +120,23 @@ mod tests {
         let (nonce, mut ct) = encrypt(&key, b"secret");
         ct[0] ^= 0xFF; // flip a byte
         assert!(decrypt(&key, &nonce, &ct).is_err());
+    }
+
+    #[test]
+    fn derive_with_params_matches_default() {
+        let salt = random_salt();
+        let a = derive_key("pw", &salt);
+        let b = derive_key_with_params("pw", &salt, &KdfParams::DEFAULT);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn dek_wrap_roundtrip() {
+        let kek = random_key();
+        let dek = random_key();
+        let (nonce, wrapped) = encrypt(&kek, &dek);
+        let unwrapped = decrypt(&kek, &nonce, &wrapped).unwrap();
+        assert_eq!(unwrapped.as_slice(), &dek[..]);
+        assert_eq!(wrapped.len(), KEY_LEN + 16);
     }
 }

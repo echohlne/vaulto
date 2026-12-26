@@ -44,7 +44,13 @@ mod tests {
     use super::*;
 
     fn opts(length: usize, upper: bool, lower: bool, digit: bool, symbol: bool) -> GenerateOptions {
-        GenerateOptions { length, use_upper: upper, use_lower: lower, use_digit: digit, use_symbol: symbol }
+        GenerateOptions {
+            length,
+            use_upper: upper,
+            use_lower: lower,
+            use_digit: digit,
+            use_symbol: symbol,
+        }
     }
 
     #[test]
@@ -71,7 +77,10 @@ mod tests {
     #[test]
     fn generate_only_digits() {
         let pw = generate(&opts(32, false, false, true, false)).unwrap();
-        assert!(pw.chars().all(|c| c.is_ascii_digit()), "non-digit in digit-only password: {pw}");
+        assert!(
+            pw.chars().all(|c| c.is_ascii_digit()),
+            "non-digit in digit-only password: {pw}"
+        );
     }
 
     #[test]
@@ -82,6 +91,9 @@ mod tests {
             let pw = generate(&opts(16, false, false, false, true)).unwrap();
             pw.chars().any(|c| !c.is_ascii_alphanumeric())
         });
-        assert!(saw_symbol, "symbol charset never produced a symbol character");
+        assert!(
+            saw_symbol,
+            "symbol charset never produced a symbol character"
+        );
     }
 }

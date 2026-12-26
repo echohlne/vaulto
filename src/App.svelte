@@ -1,6 +1,8 @@
 <script lang="ts">
   import { listen } from '@tauri-apps/api/event';
   import { api, type EntryMeta, type ImportResult } from './lib/api';
+  import { checkPasswordStrength } from './lib/strength';
+  import { VAULT_AUTO_LOCKED } from './lib/events';
   import EntryList from './lib/EntryList.svelte';
   import EntryDetail from './lib/EntryDetail.svelte';
   import EntryEditor from './lib/EntryEditor.svelte';
@@ -237,20 +239,7 @@
   }
 
   /** Returns ok=true when the password meets minimum complexity. */
-  function checkPasswordStrength(pw: string): { ok: boolean; hint: string; label: string; color: string } {
-    const hasUpper  = /[A-Z]/.test(pw);
-    const hasLower  = /[a-z]/.test(pw);
-    const hasDigit  = /[0-9]/.test(pw);
-    const hasSymbol = /[^A-Za-z0-9]/.test(pw);
-    const variety   = [hasUpper, hasLower, hasDigit, hasSymbol].filter(Boolean).length;
-    if (pw.length < 8 || variety < 2) {
-      return { ok: false, hint: '主密码至少 8 位，且需包含大小写、数字或符号中的至少 2 种', label: '弱', color: '#dc2626' };
-    }
-    if (pw.length < 12 || variety < 3) {
-      return { ok: true, hint: '', label: '中', color: '#d97706' };
-    }
-    return { ok: true, hint: '', label: '强', color: '#16a34a' };
-  }
+  // Note: implementation lives in src/lib/strength.ts (imported above)
 
   let createStrength = $derived(masterPassword ? checkPasswordStrength(masterPassword) : null);
 
@@ -421,7 +410,7 @@
 
   $effect(() => {
     let unlisten: (() => void) | null = null;
-    listen('vault-auto-locked', () => {
+    listen(VAULT_AUTO_LOCKED, () => {
       entries = [];
       selectedId = null;
       view = null;

@@ -6,7 +6,6 @@
 ///
 /// No external CSV crate — the parser handles quoted fields (embedded commas,
 /// newlines, `""` escaping) and both CRLF and LF line endings.
-
 use crate::entry::Entry;
 use serde::{Deserialize, Serialize};
 
@@ -113,22 +112,34 @@ pub fn parse_bitwarden(content: &str) -> Vec<Result<ImportRow, String>> {
         Some(h) => h,
         None => return vec![Err("文件为空".into())],
     };
-    let col = |name: &str| header.iter().position(|h| h.trim().eq_ignore_ascii_case(name));
-    let idx_name  = col("name");
+    let col = |name: &str| {
+        header
+            .iter()
+            .position(|h| h.trim().eq_ignore_ascii_case(name))
+    };
+    let idx_name = col("name");
     let idx_notes = col("notes");
-    let idx_uri   = col("login_uri");
-    let idx_user  = col("login_username");
-    let idx_pass  = col("login_password");
-    let idx_type  = col("type");
+    let idx_uri = col("login_uri");
+    let idx_user = col("login_username");
+    let idx_pass = col("login_password");
+    let idx_type = col("type");
     let get = |row: &[String], idx: Option<usize>| -> String {
-        idx.and_then(|i| row.get(i)).map(|s| s.trim().to_string()).unwrap_or_default()
+        idx.and_then(|i| row.get(i))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
     };
     let mut results = Vec::new();
     for (n, row) in iter.enumerate() {
-        if row.iter().all(|f| f.trim().is_empty()) { continue; }
+        if row.iter().all(|f| f.trim().is_empty()) {
+            continue;
+        }
         let entry_type = get(&row, idx_type);
         if !entry_type.is_empty() && !entry_type.eq_ignore_ascii_case("login") {
-            results.push(Err(format!("行 {}：跳过非 login 类型（{}）", n + 2, entry_type)));
+            results.push(Err(format!(
+                "行 {}：跳过非 login 类型（{}）",
+                n + 2,
+                entry_type
+            )));
             continue;
         }
         let title = get(&row, idx_name);
@@ -140,8 +151,8 @@ pub fn parse_bitwarden(content: &str) -> Vec<Result<ImportRow, String>> {
             title,
             username: get(&row, idx_user),
             password: get(&row, idx_pass),
-            url:      get(&row, idx_uri),
-            notes:    get(&row, idx_notes),
+            url: get(&row, idx_uri),
+            notes: get(&row, idx_notes),
             tags: vec![],
         }));
     }
@@ -175,19 +186,27 @@ pub fn parse_onepassword(content: &str) -> Vec<Result<ImportRow, String>> {
         Some(h) => h,
         None => return vec![Err("文件为空".into())],
     };
-    let col = |name: &str| header.iter().position(|h| h.trim().eq_ignore_ascii_case(name));
+    let col = |name: &str| {
+        header
+            .iter()
+            .position(|h| h.trim().eq_ignore_ascii_case(name))
+    };
     let idx_title = col("title");
-    let idx_user  = col("username");
-    let idx_pass  = col("password");
-    let idx_url   = col("url");
+    let idx_user = col("username");
+    let idx_pass = col("password");
+    let idx_url = col("url");
     let idx_notes = col("notes");
-    let idx_tags  = col("tags");
+    let idx_tags = col("tags");
     let get = |row: &[String], idx: Option<usize>| -> String {
-        idx.and_then(|i| row.get(i)).map(|s| s.trim().to_string()).unwrap_or_default()
+        idx.and_then(|i| row.get(i))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
     };
     let mut results = Vec::new();
     for (n, row) in iter.enumerate() {
-        if row.iter().all(|f| f.trim().is_empty()) { continue; }
+        if row.iter().all(|f| f.trim().is_empty()) {
+            continue;
+        }
         let title = get(&row, idx_title);
         if title.is_empty() {
             results.push(Err(format!("行 {}：标题为空，跳过", n + 2)));
@@ -206,8 +225,8 @@ pub fn parse_onepassword(content: &str) -> Vec<Result<ImportRow, String>> {
             title,
             username: get(&row, idx_user),
             password: get(&row, idx_pass),
-            url:      get(&row, idx_url),
-            notes:    get(&row, idx_notes),
+            url: get(&row, idx_url),
+            notes: get(&row, idx_notes),
             tags,
         }));
     }
@@ -222,10 +241,15 @@ mod tests {
 
     fn entry(title: &str, username: &str, password: &str) -> Entry {
         Entry {
-            id: "1".into(), title: title.into(), username: username.into(),
-            password: password.into(), url: "https://example.com".into(),
-            notes: "note".into(), tags: vec![],
-            created_at: "unix:0".into(), updated_at: "unix:0".into(),
+            id: "1".into(),
+            title: title.into(),
+            username: username.into(),
+            password: password.into(),
+            url: "https://example.com".into(),
+            notes: "note".into(),
+            tags: vec![],
+            created_at: "unix:0".into(),
+            updated_at: "unix:0".into(),
         }
     }
 
