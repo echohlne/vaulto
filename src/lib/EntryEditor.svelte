@@ -73,10 +73,14 @@
       error = '密码不能为空';
       return;
     }
+    // Warn before overwriting an existing password.
+    if (entry && pwTrimmed.length > 0) {
+      if (!confirm('确认修改密码？此操作不可撤销。')) return;
+    }
     const input: EntryInput = {
       title: title.trim(),
       username: username.trim(),
-      password: pwTrimmed,   // trimmed; empty string = keep existing (backend rule)
+      password: pwTrimmed,
       url: url.trim(),
       notes,
       tags,

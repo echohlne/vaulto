@@ -90,7 +90,11 @@
 <article class="detail">
   <header class="detail-header">
     <h2 class="title">{entry.title || '(无标题)'}</h2>
-    <button class="btn-icon" onclick={onClose} title="关闭">✕</button>
+    <div class="header-actions">
+      <button class="btn-edit" onclick={onEdit} title="编辑">✏️ 编辑</button>
+      <button class="btn-delete" onclick={confirmDelete} title="删除">🗑 删除</button>
+      <button class="btn-icon" onclick={onClose} title="关闭">✕</button>
+    </div>
   </header>
 
   <dl class="fields">
@@ -120,7 +124,7 @@
       <dt>密码</dt>
       <dd>
         {#if revealedPw !== null}
-          <span class="pw-revealed" title="">{revealedPw}</span>
+          <span class="pw-revealed">{revealedPw}</span>
           <span class="reveal-countdown">{revealCountdown}s</span>
         {:else}
           <span class="pw-mask">••••••••</span>
@@ -178,11 +182,6 @@
   <p class="meta">
     创建于 {formatTs(entry.created_at)} &nbsp;·&nbsp; 修改于 {formatTs(entry.updated_at)}
   </p>
-
-  <div class="actions">
-    <button class="btn-primary" onclick={onEdit}>编辑</button>
-    <button class="btn-danger" onclick={confirmDelete}>删除</button>
-  </div>
 </article>
 
 <style>
@@ -195,6 +194,23 @@
     display: flex; align-items: flex-start; gap: .5rem;
   }
   .title { margin: 0; font-size: 1.2rem; flex: 1; word-break: break-word; color: #1e293b; }
+  .header-actions { display: flex; align-items: center; gap: .3rem; flex-shrink: 0; }
+  .btn-edit {
+    background: none; border: 1px solid #cbd5e1; cursor: pointer;
+    color: #374151; font-size: .78rem; padding: .2rem .55rem;
+    border-radius: 6px; transition: background .1s, border-color .1s;
+    white-space: nowrap;
+  }
+  .btn-edit:hover { background: #e0e7ff; border-color: #2563eb; color: #2563eb; }
+  .btn-edit:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+  .btn-delete {
+    background: none; border: 1px solid #fca5a5; cursor: pointer;
+    color: #dc2626; font-size: .78rem; padding: .2rem .55rem;
+    border-radius: 6px; transition: background .1s;
+    white-space: nowrap;
+  }
+  .btn-delete:hover { background: #fee2e2; }
+  .btn-delete:focus-visible { outline: 2px solid #dc2626; outline-offset: 2px; }
   .btn-icon {
     background: none; border: none; cursor: pointer;
     color: #94a3b8; font-size: 1rem; padding: .2rem .4rem;
@@ -202,6 +218,7 @@
   }
   .btn-icon:hover { background: #f1f5f9; color: #374151; }
   .btn-icon:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+  .meta { font-size: .75rem; color: #9ca3af; margin: 0; }
   .fields { margin: 0; display: flex; flex-direction: column; gap: .8rem; }
   .field { display: flex; flex-direction: column; gap: .2rem; }
   dt { font-size: .75rem; font-weight: 600; color: #64748b; text-transform: uppercase; letter-spacing: .06em; }
@@ -262,19 +279,4 @@
   a { color: #2563eb; text-decoration: none; word-break: break-all; }
   a:hover { text-decoration: underline; }
   .meta { font-size: .75rem; color: #9ca3af; margin: 0; }
-  .actions { display: flex; gap: .6rem; margin-top: auto; }
-  .btn-primary {
-    background: #2563eb; color: #fff; border: none;
-    padding: .42rem .95rem; border-radius: 6px; cursor: pointer; font-size: .9rem;
-    transition: background .1s;
-  }
-  .btn-primary:hover { background: #1d4ed8; }
-  .btn-primary:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
-  .btn-danger {
-    background: #fff; color: #dc2626; border: 1px solid #fca5a5;
-    padding: .42rem .95rem; border-radius: 6px; cursor: pointer; font-size: .9rem;
-    transition: background .1s;
-  }
-  .btn-danger:hover { background: #fee2e2; }
-  .btn-danger:focus-visible { outline: 2px solid #dc2626; outline-offset: 2px; }
 </style>

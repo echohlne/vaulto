@@ -47,6 +47,89 @@
   let pwError = $state('');
   let pwSaving = $state(false);
 
+  // ---- Vault directory (custom storage location) -------------------------
+  let vaultDir = $state('');
+  let vaultDirCustom = $state(false);
+  let newVaultDir = $state('');
+  let dirError = $state('');
+  let dirSaving = $state(false);
+
+  async function loadVaultDir() {
+    try {
+      const [dir, isCustom] = await api.getVaultLocation();
+      vaultDir = dir;
+      vaultDirCustom = isCustom;
+    } catch { /* non-fatal */ }
+  }
+
+  async function applyVaultDir() {
+    dirError = '';
+    if (!newVaultDir.trim()) { dirError = '请输入目录路径'; return; }
+    dirSaving = true;
+    try {
+      await api.setVaultLocation(newVaultDir.trim(), false);
+      newVaultDir = '';
+      await loadVaultDir();
+    } catch (e) {
+      dirError = errMsg(e);
+    } finally {
+      dirSaving = false;
+    }
+  }
+
+  async function restoreDefaultDir() {
+    dirError = '';
+    dirSaving = true;
+    try {
+      await api.resetVaultLocation(false);
+      await loadVaultDir();
+    } catch (e) {
+      dirError = errMsg(e);
+    } finally {
+      dirSaving = false;
+    }
+  }
+
+  // ---- Tag management ------------------------------------------------------
+  let tagRenameOld = $state('');
+  let tagRenameNew = $state('');
+  let tagDeleteName = $state('');
+  let tagError = $state('');
+  let tagSaving = $state(false);
+
+  let allTags = $derived(Array.from(new Set(entries.flatMap(e => e.tags ?? []))).sort());
+
+  async function applyTagRename() {
+    tagError = '';
+    if (!tagRenameOld.trim() || !tagRenameNew.trim()) { tagError = '请填写原标签和新标签'; return; }
+    tagSaving = true;
+    try {
+      await api.renameTag(tagRenameOld.trim(), tagRenameNew.trim());
+      tagRenameOld = ''; tagRenameNew = '';
+      await loadEntries();
+    } catch (e) {
+      tagError = errMsg(e);
+    } finally {
+      tagSaving = false;
+    }
+  }
+
+  async function applyTagDelete() {
+    tagError = '';
+    if (!tagDeleteName.trim()) { tagError = '请填写要删除的标签'; return; }
+    if (!confirm(`确认删除标签「${tagDeleteName}」？它将从所有条目移除。`)) return;
+    tagSaving = true;
+    try {
+      await api.deleteTag(tagDeleteName.trim());
+      tagDeleteName = '';
+      await loadEntries();
+    } catch (e) {
+      tagError = errMsg(e);
+    } finally {
+      tagSaving = false;
+    }
+  }
+
   let selectedEntry = $derived(entries.find(e => e.id === selectedId) ?? null);
 
   async function refreshStatus() {
@@ -197,6 +280,8 @@
 
   function openSettings() {
     oldPw = ''; newPw = ''; newPw2 = ''; pwError = '';
+    dirError = ''; tagError = '';
+    loadVaultDir();
     showSettings = true;
   }
 
@@ -404,30 +489,103 @@
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <div class="modal-overlay" onclick={() => (showSettings = false)}
     role="dialog" aria-modal="true" tabindex="-1">
-    <div class="modal-card" onclick={e => e.stopPropagation()}>
-      <h2>修改主密码</h2>
-      <form onsubmit={submitChangePassword}>
-        <label>
-          <span>当前密码</span>
-          <input type="password" bind:value={oldPw} placeholder="当前主密码" disabled={pwSaving} />
-        </label>
-        <label>
-          <span>新密码</span>
-          <input type="password" bind:value={newPw} placeholder="新主密码" disabled={pwSaving} />
-        </label>
-        <label>
-          <span>确认新密码</span>
-          <input type="password" bind:value={newPw2} placeholder="再次输入新密码" disabled={pwSaving} />
-        </label>
-        {#if pwError}<p class="error">{pwError}</p>{/if}
-        <div class="modal-actions">
-          <button type="submit" class="btn-primary" disabled={pwSaving}>
-            {#if pwSaving}<span class="spinner spinner-dark" aria-hidden="true"></span>加密重写中…{:else}保存{/if}
+    <div class="modal-card settings-card" onclick={e => e.stopPropagation()}>
+      <div class="settings-header">
+        <h2>设置</h2>
+        <button class="btn-icon-sm" onclick={() => (showSettings = false)} title="关闭">✕</button>
+      </div>
+
+      <!-- Section: Change password -->
+      <section class="settings-section">
+        <h3 class="section-title">修改主密码</h3>
+        <form onsubmit={submitChangePassword}>
+          <label class="settings-label">
+            <span>当前密码</span>
+            <input type="password" bind:value={oldPw} placeholder="当前主密码" disabled={pwSaving} />
+          </label>
+          <label class="settings-label">
+            <span>新密码</span>
+            <input type="password" bind:value={newPw} placeholder="新主密码（至少 8 位）" disabled={pwSaving} />
+          </label>
+          <label class="settings-label">
+            <span>确认新密码</span>
+            <input type="password" bind:value={newPw2} placeholder="再次输入新密码" disabled={pwSaving} />
+          </label>
+          {#if pwError}<p class="error">{pwError}</p>{/if}
+          <div class="modal-actions">
+            <button type="submit" class="btn-primary" disabled={pwSaving}>
+              {#if pwSaving}<span class="spinner spinner-dark" aria-hidden="true"></span>加密重写中…{:else}保存{/if}
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Section: Vault directory -->
+      <section class="settings-section">
+        <h3 class="section-title">数据目录</h3>
+        <p class="settings-desc">
+          当前：<code class="dir-path">{vaultDir || '加载中…'}</code>
+          {#if vaultDirCustom}<span class="badge-custom">自定义</span>{:else}<span class="badge-default">默认</span>{/if}
+        </p>
+        <p class="settings-hint">
+          更改目录需先 <strong>锁定</strong> 密码库，原文件将复制到新目录，旧文件保留（建议手动删除）。
+        </p>
+        <div class="dir-row">
+          <input type="text" class="dir-input" bind:value={newVaultDir}
+            placeholder="如：D:\MyVaults" disabled={dirSaving} />
+          <button class="btn-sm-primary" onclick={applyVaultDir} disabled={dirSaving || !newVaultDir.trim()}>
+            {dirSaving ? '迁移中…' : '应用'}
           </button>
-          <button type="button" class="btn-secondary" disabled={pwSaving}
-            onclick={() => (showSettings = false)}>取消</button>
+          {#if vaultDirCustom}
+            <button class="btn-sm-secondary" onclick={restoreDefaultDir} disabled={dirSaving}>
+              恢复默认
+            </button>
+          {/if}
         </div>
-      </form>
+        {#if dirError}<p class="error">{dirError}</p>{/if}
+      </section>
+
+      <!-- Section: Tag management -->
+      <section class="settings-section">
+        <h3 class="section-title">标签管理</h3>
+        {#if allTags.length === 0}
+          <p class="settings-hint">暂无标签。</p>
+        {:else}
+          <div class="tag-chips">
+            {#each allTags as t}
+              <span class="tag-chip">{t}</span>
+            {/each}
+          </div>
+        {/if}
+        <div class="tag-row">
+          <select class="tag-select" bind:value={tagRenameOld} disabled={tagSaving}>
+            <option value="">选择要重命名的标签</option>
+            {#each allTags as t}<option value={t}>{t}</option>{/each}
+          </select>
+          <span class="arrow">→</span>
+          <input type="text" class="tag-input-sm" bind:value={tagRenameNew}
+            placeholder="新标签名" disabled={tagSaving} />
+          <button class="btn-sm-primary" onclick={applyTagRename}
+            disabled={tagSaving || !tagRenameOld || !tagRenameNew.trim()}>
+            重命名
+          </button>
+        </div>
+        <div class="tag-row">
+          <select class="tag-select" bind:value={tagDeleteName} disabled={tagSaving}>
+            <option value="">选择要删除的标签</option>
+            {#each allTags as t}<option value={t}>{t}</option>{/each}
+          </select>
+          <button class="btn-sm-danger" onclick={applyTagDelete}
+            disabled={tagSaving || !tagDeleteName}>
+            删除
+          </button>
+        </div>
+        {#if tagError}<p class="error">{tagError}</p>{/if}
+      </section>
+
+      <div class="settings-footer">
+        <button class="btn-secondary" onclick={() => (showSettings = false)}>关闭</button>
+      </div>
     </div>
   </div>
 {/if}
@@ -596,7 +754,85 @@
     display: flex; flex-direction: column; gap: .9rem;
     box-shadow: 0 8px 30px rgba(0,0,0,.2);
   }
-  .modal-card h2 { margin: 0; font-size: 1.1rem; }
+  .modal-card h2 { margin: 0; font-size: 1.1rem; color: #1e293b; }
+
+  /* Settings modal — multi-section layout */
+  .settings-card {
+    width: 30rem; max-height: 85vh; overflow-y: auto; gap: .9rem;
+    scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent;
+  }
+  .settings-card::-webkit-scrollbar { width: 8px; }
+  .settings-card::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+  .settings-header {
+    display: flex; align-items: center; justify-content: space-between; flex-shrink: 0;
+  }
+  .btn-icon-sm {
+    background: none; border: none; cursor: pointer;
+    color: #94a3b8; font-size: 1rem; padding: .2rem .4rem; border-radius: 6px;
+  }
+  .btn-icon-sm:hover { background: #f1f5f9; color: #374151; }
+  .settings-section {
+    border: 1px solid #e2e8f0; border-radius: 8px; padding: .9rem 1rem;
+    display: flex; flex-direction: column; gap: .6rem;
+  }
+  .section-title { margin: 0; font-size: .85rem; color: #1e293b; font-weight: 700; }
+  .settings-label { display: flex; flex-direction: column; gap: .25rem; font-size: .82rem; }
+  .settings-label > span { color: #374151; font-weight: 600; }
+  .settings-desc { margin: 0; font-size: .8rem; color: #475569; }
+  .dir-path {
+    font-family: ui-monospace, monospace; font-size: .75rem;
+    background: #f1f5f9; padding: .1rem .35rem; border-radius: 4px;
+    word-break: break-all;
+  }
+  .badge-custom, .badge-default {
+    font-size: .7rem; padding: .05rem .4rem; border-radius: 999px; margin-left: .3rem;
+  }
+  .badge-custom { background: #fef3c7; color: #92400e; }
+  .badge-default { background: #f1f5f9; color: #64748b; }
+  .settings-hint { margin: 0; font-size: .75rem; color: #94a3b8; }
+  .dir-row { display: flex; gap: .4rem; align-items: center; }
+  .dir-input {
+    flex: 1; padding: .35rem .5rem; border: 1px solid #cbd5e1; border-radius: 6px;
+    font-size: .82rem; outline: none;
+  }
+  .dir-input:focus { border-color: #2563eb; }
+  .btn-sm-primary {
+    padding: .35rem .8rem; background: #2563eb; color: #fff; border: none;
+    border-radius: 6px; cursor: pointer; font-size: .8rem; white-space: nowrap;
+    transition: background .1s;
+  }
+  .btn-sm-primary:hover:not(:disabled) { background: #1d4ed8; }
+  .btn-sm-primary:disabled { opacity: .5; cursor: not-allowed; }
+  .btn-sm-secondary {
+    padding: .35rem .8rem; background: #fff; color: #374151; border: 1px solid #cbd5e1;
+    border-radius: 6px; cursor: pointer; font-size: .8rem; white-space: nowrap;
+  }
+  .btn-sm-secondary:hover:not(:disabled) { background: #f1f5f9; }
+  .btn-sm-secondary:disabled { opacity: .5; cursor: not-allowed; }
+  .btn-sm-danger {
+    padding: .35rem .8rem; background: #fff; color: #dc2626; border: 1px solid #fca5a5;
+    border-radius: 6px; cursor: pointer; font-size: .8rem; white-space: nowrap;
+  }
+  .btn-sm-danger:hover:not(:disabled) { background: #fee2e2; }
+  .btn-sm-danger:disabled { opacity: .5; cursor: not-allowed; }
+  .tag-chips { display: flex; flex-wrap: wrap; gap: .3rem; }
+  .tag-chip {
+    background: #e0e7ff; color: #3730a3; padding: .12rem .5rem; border-radius: 999px;
+    font-size: .75rem; font-weight: 500;
+  }
+  .tag-row { display: flex; gap: .4rem; align-items: center; }
+  .tag-select {
+    flex: 1; padding: .32rem .4rem; border: 1px solid #cbd5e1; border-radius: 6px;
+    font-size: .8rem; background: #fff; outline: none;
+  }
+  .tag-select:focus { border-color: #2563eb; }
+  .arrow { color: #94a3b8; font-size: .85rem; }
+  .tag-input-sm {
+    flex: 1; padding: .32rem .5rem; border: 1px solid #cbd5e1; border-radius: 6px;
+    font-size: .8rem; outline: none;
+  }
+  .tag-input-sm:focus { border-color: #2563eb; }
+  .settings-footer { display: flex; justify-content: flex-end; }
   .modal-card form { display: flex; flex-direction: column; gap: .8rem; }
   .modal-card label { display: flex; flex-direction: column; gap: .25rem; font-size: .85rem; }
   .modal-card label > span { color: #374151; font-weight: 600; }

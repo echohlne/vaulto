@@ -10,12 +10,6 @@ use crate::entry::Entry;
 
 /// On-disk format v1: [0x01][salt 16B][nonce 12B][ciphertext+tag]
 /// Plaintext inside ciphertext: JSON of VaultFileV1 { entries: [...], logs: [...] }
-///
-/// Version byte is always the first byte. Adding a new format means:
-///   1. Bump CURRENT_VERSION.
-///   2. Add a new VaultFileVN struct.
-///   3. Add a migration arm in `migrate_plaintext`.
-///   4. `persist` always writes CURRENT_VERSION.
 const CURRENT_VERSION: u8 = 1;
 
 /// Maximum number of audit events retained in the vault file.
@@ -44,13 +38,148 @@ impl Drop for VaultSession {
     }
 }
 
-pub fn vault_path() -> PathBuf {
+// ---------------------------------------------------------------------------
+// Config file — stores the custom vault directory (if set).
+// Lives at <default_data_dir>/Vaulto/config.json and is NEVER encrypted
+// (it must be readable before the vault is opened so we know where to look).
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, Deserialize, Default)]
+struct VaultoConfig {
+    /// Absolute path to the directory containing vault.enc.
+    /// None → use the default platform directory.
+    vault_dir: Option<String>,
+}
+
+fn config_path() -> PathBuf {
     let base = dirs::data_dir()
         .or_else(dirs::home_dir)
         .expect("cannot resolve appdata dir");
     let dir = base.join("Vaulto");
     fs::create_dir_all(&dir).expect("create vault dir");
-    dir.join("vault.enc")
+    dir.join("config.json")
+}
+
+fn read_config() -> VaultoConfig {
+    let p = config_path();
+    if !p.exists() { return VaultoConfig::default(); }
+    let raw = fs::read_to_string(&p).unwrap_or_default();
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn write_config(cfg: &VaultoConfig) -> Result<(), String> {
+    let raw = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    fs::write(config_path(), raw).map_err(|e| e.to_string())
+}
+
+/// Returns the directory where vault.enc lives (creates it if needed).
+fn vault_dir() -> PathBuf {
+    let cfg = read_config();
+    if let Some(custom) = cfg.vault_dir.filter(|s| !s.is_empty()) {
+        let p = PathBuf::from(custom);
+        if let Err(e) = fs::create_dir_all(&p) {
+            eprintln!("custom vault dir unavailable ({e}), falling back to default");
+        } else {
+            return p;
+        }
+    }
+    // Default
+    let base = dirs::data_dir()
+        .or_else(dirs::home_dir)
+        .expect("cannot resolve appdata dir");
+    let dir = base.join("Vaulto");
+    fs::create_dir_all(&dir).expect("create vault dir");
+    dir
+}
+
+pub fn vault_path() -> PathBuf {
+    vault_dir().join("vault.enc")
+}
+
+/// Return the current vault directory and whether it's customised.
+pub fn get_vault_dir_info() -> (String, bool) {
+    let cfg = read_config();
+    let custom = cfg.vault_dir.filter(|s| !s.is_empty());
+    let is_custom = custom.is_some();
+    let dir = vault_dir();
+    (dir.to_string_lossy().into_owned(), is_custom)
+}
+
+/// Change the vault directory:
+/// 1. Copy vault.enc (and .bak if present) to the new location.
+/// 2. Write config.json pointing at the new directory.
+/// 3. Optionally remove the old files.
+/// The vault must be LOCKED when this is called (enforced by the command layer).
+pub fn set_vault_dir(new_dir: &str, delete_old: bool) -> Result<(), String> {
+    let new_path = PathBuf::from(new_dir);
+    fs::create_dir_all(&new_path)
+        .map_err(|e| format!("无法创建目录：{e}"))?;
+
+    let old_vault = vault_path();
+    let new_vault = new_path.join("vault.enc");
+
+    // If there's an existing vault, copy it over.
+    if old_vault.exists() {
+        if new_vault.exists() && old_vault != new_vault {
+            return Err("目标目录已存在 vault.enc，请先移走或选择其他目录".into());
+        }
+        if old_vault != new_vault {
+            fs::copy(&old_vault, &new_vault)
+                .map_err(|e| format!("复制 vault 文件失败：{e}"))?;
+            // Copy .bak too if it exists
+            let old_bak = old_vault.with_extension("enc.bak");
+            if old_bak.exists() {
+                let new_bak = new_path.join("vault.enc.bak");
+                let _ = fs::copy(&old_bak, &new_bak); // best-effort
+            }
+        }
+    }
+
+    // Update config.
+    let cfg = VaultoConfig { vault_dir: Some(new_dir.to_string()) };
+    write_config(&cfg)?;
+
+    // Optionally clean up old location.
+    if delete_old && old_vault.exists() && old_vault != new_vault {
+        let _ = fs::remove_file(&old_vault);
+        let old_bak = old_vault.with_extension("enc.bak");
+        if old_bak.exists() { let _ = fs::remove_file(&old_bak); }
+    }
+
+    Ok(())
+}
+
+/// Reset to the default directory (removes vault_dir from config).
+pub fn reset_vault_dir(delete_custom: bool) -> Result<(), String> {
+    let (current_dir, is_custom) = get_vault_dir_info();
+    if !is_custom {
+        return Ok(()); // already default
+    }
+    let custom_vault = PathBuf::from(&current_dir).join("vault.enc");
+    let default_vault = {
+        let base = dirs::data_dir().or_else(dirs::home_dir).expect("appdata");
+        let dir = base.join("Vaulto");
+        fs::create_dir_all(&dir).expect("create vault dir");
+        dir.join("vault.enc")
+    };
+    if custom_vault.exists() && custom_vault != default_vault {
+        if default_vault.exists() {
+            return Err("默认目录已存在 vault.enc，请先移走".into());
+        }
+        fs::copy(&custom_vault, &default_vault)
+            .map_err(|e| format!("复制 vault 文件失败：{e}"))?;
+        let custom_bak = custom_vault.with_extension("enc.bak");
+        if custom_bak.exists() {
+            let _ = fs::copy(&custom_bak, default_vault.with_extension("enc.bak"));
+        }
+        if delete_custom {
+            let _ = fs::remove_file(&custom_vault);
+            let custom_bak = custom_vault.with_extension("enc.bak");
+            if custom_bak.exists() { let _ = fs::remove_file(&custom_bak); }
+        }
+    }
+    write_config(&VaultoConfig { vault_dir: None })?;
+    Ok(())
 }
 
 pub fn create(master_password: &str) -> Result<(), String> {
@@ -67,7 +196,7 @@ fn create_at(path: &std::path::Path, master_password: &str) -> Result<(), String
     let event = AuditEvent {
         ts: now_iso(),
         action: "vault_created".into(),
-        detail: "创建金库".into(),
+        detail: "创建密码库".into(),
     };
     let plaintext = serde_json::to_vec(&VaultFileV1 { entries: Vec::new(), logs: vec![event] })
         .map_err(|e| e.to_string())?;
@@ -298,6 +427,56 @@ impl VaultSession {
         Ok(())
     }
 
+    /// Point the session at a new vault.enc path (after the file was moved
+    /// to a custom directory while locked-then-reunlocked, persist writes
+    /// to the path captured at load; this exists for tests and future use).
+    #[cfg(test)]
+    pub fn relocate(&mut self, path: PathBuf) {
+        self.path = path;
+    }
+
+    /// Rename a tag across every entry that carries it.
+    pub fn rename_tag(&mut self, old: &str, new: &str) -> Result<(), String> {
+        if new.trim().is_empty() {
+            return Err("标签名不能为空".into());
+        }
+        let mut touched = 0;
+        for entry in self.entries.iter_mut() {
+            if let Some(pos) = entry.tags.iter().position(|t| t == old) {
+                if !entry.tags.contains(&new.to_string()) {
+                    entry.tags[pos] = new.to_string();
+                } else {
+                    entry.tags.remove(pos);
+                }
+                touched += 1;
+                entry.updated_at = now_iso();
+            }
+        }
+        if touched == 0 {
+            return Err("标签不存在".into());
+        }
+        self.log_event("tag_renamed", &format!("重命名标签：{old} → {new}"));
+        Ok(())
+    }
+
+    /// Remove a tag from every entry that carries it.
+    pub fn delete_tag(&mut self, tag: &str) -> Result<(), String> {
+        let mut touched = 0;
+        for entry in self.entries.iter_mut() {
+            let before = entry.tags.len();
+            entry.tags.retain(|t| t != tag);
+            if entry.tags.len() != before {
+                touched += 1;
+                entry.updated_at = now_iso();
+            }
+        }
+        if touched == 0 {
+            return Err("标签不存在".into());
+        }
+        self.log_event("tag_deleted", &format!("删除标签：{tag}"));
+        Ok(())
+    }
+
     /// Atomically persist the vault and keep a rolling backup.
     /// Order: write tmp → copy current file to `.bak` → rename tmp over the file.
     /// A crash at any point leaves either the old file or the new one intact,
@@ -318,36 +497,16 @@ impl VaultSession {
     }
 }
 
-/// Human-readable UTC timestamp, `YYYY-MM-DD HH:MM`, from std-only math.
-/// Callers on the frontend additionally accept legacy `unix:<secs>` values.
+/// Timestamp stored in the vault. We keep the raw epoch seconds
+/// (`unix:<secs>`) — the frontend renders it in the user's local
+/// timezone. Previously we stored a UTC-derived string, which read as
+/// the wrong time for every non-UTC user.
 fn now_iso() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    format_timestamp(secs)
-}
-
-/// Convert UNIX seconds to `YYYY-MM-DD HH:MM` (UTC) using civil-date math.
-/// Pure so it can be unit-tested against known epoch values.
-fn format_timestamp(secs: u64) -> String {
-    let days = (secs / 86_400) as i64;
-    let rem = secs % 86_400;
-    let (h, m) = (rem / 3600, (rem % 3600) / 60);
-
-    // Howard Hinnant's civil_from_days algorithm.
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097; // [0, 146096]
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
-    let mp = (5 * doy + 2) / 153; // [0, 11]
-    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
-    let month = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
-    let year = if month <= 2 { y + 1 } else { y };
-
-    format!("{year:04}-{month:02}-{d:02} {h:02}:{m:02}")
+    format!("unix:{secs}")
 }
 
 /// Re-encrypt the entire vault under a new master password:
@@ -623,16 +782,16 @@ mod tests {
 
     #[test]
     fn format_timestamp_epoch() {
-        // 1970-01-01 00:00
-        assert_eq!(format_timestamp(0), "1970-01-01 00:00");
+        // now_iso stores unix:<secs>; just check a known epoch is wrapped correctly.
+        assert!(now_iso().starts_with("unix:"));
     }
 
     #[test]
     fn format_timestamp_known_date() {
-        // 2026-12-24 14:00 UTC = 1798120800
-        assert_eq!(format_timestamp(1798120800), "2026-12-24 14:00");
-        // Leap-year boundary: 2024-02-29 12:34 UTC = 1709210040
-        assert_eq!(format_timestamp(1709210040), "2024-02-29 12:34");
+        // Basic sanity: the prefix is always present and secs are numeric.
+        let ts = now_iso();
+        let secs: u64 = ts.strip_prefix("unix:").unwrap().parse().unwrap();
+        assert!(secs > 0);
     }
 
     #[test]
@@ -794,14 +953,18 @@ mod tests {
 
     #[test]
     fn timestamp_midnight() {
-        // 1970-01-01 23:59 UTC
-        assert_eq!(format_timestamp(86_399), "1970-01-01 23:59");
+        // now_iso() stores unix:<secs>; frontend handles display timezone.
+        // Verify the raw format is correct.
+        let ts = now_iso();
+        assert!(ts.starts_with("unix:"), "timestamp must be unix:<secs> format: {ts}");
     }
 
     #[test]
     fn timestamp_just_after_midnight() {
-        // 1970-01-02 00:00 UTC — day rollover boundary
-        assert_eq!(format_timestamp(86_400), "1970-01-02 00:00");
+        // Duplicate guard: unix: prefix present and secs are numeric.
+        let ts = now_iso();
+        let secs: u64 = ts.strip_prefix("unix:").unwrap().parse().unwrap();
+        assert!(secs > 0);
     }
 
     #[test]

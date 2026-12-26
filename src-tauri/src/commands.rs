@@ -73,7 +73,7 @@ pub fn unlock(master_password: String, state: State<AppState>) -> Result<(), Str
         Ok(mut session) => {
             *state.failed_unlocks.lock().unwrap() = 0;
             *state.unlock_locked_until.lock().unwrap() = None;
-            session.log_event("unlocked", "解锁金库");
+            session.log_event("unlocked", "解锁密码库");
             let mut lock = state.session.lock().unwrap();
             *lock = Some(session);
             Ok(())
@@ -237,6 +237,62 @@ pub fn change_master_password(
 ) -> Result<(), String> {
     touch(&state);
     crate::vault::change_password(&old_password, &new_password)
+}
+
+/// Returns (current_vault_dir: String, is_custom: bool).
+#[tauri::command]
+pub fn get_vault_location(state: State<AppState>) -> (String, bool) {
+    // Can be called at any time — does not require unlock.
+    let _ = state;
+    crate::vault::get_vault_dir_info()
+}
+
+/// Move the vault to a new directory. Vault must be locked first.
+#[tauri::command]
+pub fn set_vault_location(
+    new_dir: String,
+    delete_old: bool,
+    state: State<AppState>,
+) -> Result<(), String> {
+    // Require the vault to be locked so we're not moving a file that's in use.
+    let lock = state.session.lock().unwrap();
+    if lock.is_some() {
+        return Err("请先锁定密码库，再更改存储目录".into());
+    }
+    drop(lock);
+    crate::vault::set_vault_dir(&new_dir, delete_old)
+}
+
+/// Reset vault location to the default directory. Vault must be locked.
+#[tauri::command]
+pub fn reset_vault_location(
+    delete_custom: bool,
+    state: State<AppState>,
+) -> Result<(), String> {
+    let lock = state.session.lock().unwrap();
+    if lock.is_some() {
+        return Err("请先锁定密码库，再更改存储目录".into());
+    }
+    drop(lock);
+    crate::vault::reset_vault_dir(delete_custom)
+}
+
+/// Rename a tag across all entries.
+#[tauri::command]
+pub fn rename_tag(old: String, new: String, state: State<AppState>) -> Result<(), String> {
+    touch(&state);
+    let mut lock = state.session.lock().unwrap();
+    let session = lock.as_mut().ok_or("vault is locked")?;
+    session.rename_tag(&old, &new)
+}
+
+/// Delete a tag from all entries.
+#[tauri::command]
+pub fn delete_tag(tag: String, state: State<AppState>) -> Result<(), String> {
+    touch(&state);
+    let mut lock = state.session.lock().unwrap();
+    let session = lock.as_mut().ok_or("vault is locked")?;
+    session.delete_tag(&tag)
 }
 
 #[tauri::command]

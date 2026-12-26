@@ -21,15 +21,15 @@ export interface EntryInput {
   tags: string[];
 }
 
-/** Format a timestamp string from Rust. Legacy `unix:<secs>` values are
- *  converted to a readable date; new values are already `YYYY-MM-DD HH:MM`. */
+/** Format a timestamp string from Rust in the user's LOCAL timezone.
+ *  Vault stores `unix:<secs>`; display uses local time (not UTC). */
 export function formatTs(ts: string): string {
   if (ts.startsWith('unix:')) {
     const secs = parseInt(ts.slice(5), 10);
     if (!isNaN(secs)) {
       const d = new Date(secs * 1000);
       const pad = (n: number) => String(n).padStart(2, '0');
-      return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
     }
   }
   return ts;
@@ -64,6 +64,16 @@ export const api = {
     invoke("change_master_password", { oldPassword, newPassword }),
   listAuditLogs: (): Promise<AuditLog[]> =>
     invoke("list_audit_logs"),
+  getVaultLocation: (): Promise<[string, boolean]> =>
+    invoke("get_vault_location"),
+  setVaultLocation: (newDir: string, deleteOld: boolean): Promise<void> =>
+    invoke("set_vault_location", { newDir, deleteOld }),
+  resetVaultLocation: (deleteCustom: boolean): Promise<void> =>
+    invoke("reset_vault_location", { deleteCustom }),
+  renameTag: (old: string, newTag: string): Promise<void> =>
+    invoke("rename_tag", { old, new: newTag }),
+  deleteTag: (tag: string): Promise<void> =>
+    invoke("delete_tag", { tag }),
 };
 
 export interface AuditLog {

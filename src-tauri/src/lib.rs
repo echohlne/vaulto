@@ -108,6 +108,11 @@ pub fn run() {
             commands::copy_password,
             commands::copy_username,
             commands::change_master_password,
+            commands::rename_tag,
+            commands::delete_tag,
+            commands::get_vault_location,
+            commands::set_vault_location,
+            commands::reset_vault_location,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
