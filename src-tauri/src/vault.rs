@@ -40,27 +40,26 @@ const KDF_P_MAX: u32 = 16;
 
 /// Typed vault error so command handlers can distinguish wrong-password from
 /// infrastructure failures without substring-matching.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum VaultError {
     /// AEAD tag mismatch on the DEK wrap or data decrypt — wrong password.
+    #[error("主密码错误")]
     WrongPassword,
+    /// Entry or resource not found.
+    #[error("条目不存在")]
+    NotFound,
+    /// Validation error (field too long, etc.).
+    #[error("{0}")]
+    Invalid(String),
     /// File is structurally invalid or corrupt.
+    #[error("密码库文件损坏：{0}")]
     Corrupted(String),
     /// OS / IO error reading or writing.
+    #[error("文件读写错误：{0}")]
     Io(String),
     /// JSON parse error after successful decryption.
+    #[error("数据解析失败：{0}")]
     Parse(String),
-}
-
-impl std::fmt::Display for VaultError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            VaultError::WrongPassword => write!(f, "主密码错误"),
-            VaultError::Corrupted(s) => write!(f, "密码库文件损坏：{s}"),
-            VaultError::Io(s) => write!(f, "文件读写错误：{s}"),
-            VaultError::Parse(s) => write!(f, "数据解析失败：{s}"),
-        }
-    }
 }
 
 impl From<DecryptError> for VaultError {
@@ -79,8 +78,11 @@ struct VaultFileV2 {
     logs: Vec<AuditEvent>,
     #[serde(default)]
     revision: u64,
-    #[serde(default)]
-    device_id: String,
+    /// Stable identifier for this vault file (not the device). Serialized as
+    /// "vault_id"; the old field name "device_id" is accepted as a fallback
+    /// so existing vaults open without migration.
+    #[serde(default, alias = "device_id")]
+    vault_id: String,
 }
 
 /// Pre-v2 plaintext shape (`{"entries":[...]}`), kept for migration parsing.
@@ -101,8 +103,11 @@ pub struct VaultSession {
     entries: Vec<Entry>,
     pub logs: Vec<AuditEvent>,
     revision: u64,
-    device_id: String,
+    /// Stable identifier for this vault file (renamed from device_id).
+    vault_id: String,
     paths: VaultPaths,
+    /// True when deferred audit events need to be flushed.
+    pending_audit_flush: bool,
 }
 
 impl Drop for VaultSession {
@@ -288,7 +293,7 @@ struct DecodedV2 {
     entries: Vec<Entry>,
     logs: Vec<AuditEvent>,
     revision: u64,
-    device_id: String,
+    vault_id: String,
 }
 
 fn decode_v2(master_password: &str, blob: &[u8]) -> Result<DecodedV2, VaultError> {
@@ -336,7 +341,7 @@ fn decode_v2(master_password: &str, blob: &[u8]) -> Result<DecodedV2, VaultError
         entries: file.entries,
         logs: file.logs,
         revision: file.revision,
-        device_id: file.device_id,
+        vault_id: file.vault_id,
     })
 }
 
@@ -395,7 +400,7 @@ fn create_at(paths: &VaultPaths, master_password: &str) -> Result<(), String> {
             "创建密码库".into(),
         )],
         revision: 1,
-        device_id: uuid::Uuid::new_v4().to_string(),
+        vault_id: uuid::Uuid::new_v4().to_string(),
     };
     let mut plaintext = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
     let (nonce, ct) = crypto::encrypt(&dek, &plaintext);
@@ -418,8 +423,9 @@ fn load_at(paths: &VaultPaths, master_password: &str) -> Result<VaultSession, Va
             entries: d.entries,
             logs: d.logs,
             revision: d.revision,
-            device_id: d.device_id,
+            vault_id: d.vault_id,
             paths: VaultPaths::new(paths.vault(), paths.config()),
+            pending_audit_flush: false,
         });
     }
     // Legacy v0/v1: decrypt with the password-derived key, then upgrade in
@@ -432,8 +438,9 @@ fn load_at(paths: &VaultPaths, master_password: &str) -> Result<VaultSession, Va
         entries,
         logs,
         revision: 1,
-        device_id: uuid::Uuid::new_v4().to_string(),
+        vault_id: uuid::Uuid::new_v4().to_string(),
         paths: VaultPaths::new(paths.vault(), paths.config()),
+        pending_audit_flush: false,
     };
     session.persist().map_err(|e| VaultError::Io(e))?;
     Ok(session)
@@ -567,37 +574,37 @@ impl VaultSession {
         self.entries.iter().map(|e| e.into()).collect()
     }
 
-    pub fn password_of(&self, id: &str) -> Result<String, String> {
+    pub fn password_of(&self, id: &str) -> Result<String, VaultError> {
         self.entries
             .iter()
             .find(|e| e.id == id)
             .map(|e| e.password.clone())
-            .ok_or_else(|| "entry not found".to_string())
+            .ok_or(VaultError::NotFound)
     }
 
-    pub fn username_of(&self, id: &str) -> Result<String, String> {
+    pub fn username_of(&self, id: &str) -> Result<String, VaultError> {
         self.entries
             .iter()
             .find(|e| e.id == id)
             .map(|e| e.username.clone())
-            .ok_or_else(|| "entry not found".to_string())
+            .ok_or(VaultError::NotFound)
     }
 
-    pub fn title_of(&self, id: &str) -> Result<String, String> {
+    pub fn title_of(&self, id: &str) -> Result<String, VaultError> {
         self.entries
             .iter()
             .find(|e| e.id == id)
             .map(|e| e.title.clone())
-            .ok_or_else(|| "entry not found".to_string())
+            .ok_or(VaultError::NotFound)
     }
 
     /// Return the TOTP secret for an entry (empty string if none).
-    pub fn totp_secret_of(&self, id: &str) -> Result<String, String> {
+    pub fn totp_secret_of(&self, id: &str) -> Result<String, VaultError> {
         self.entries
             .iter()
             .find(|e| e.id == id)
             .map(|e| e.totp_secret.clone())
-            .ok_or_else(|| "entry not found".to_string())
+            .ok_or(VaultError::NotFound)
     }
 
     /// Return all audit events (cloned for the frontend).
@@ -621,19 +628,19 @@ impl VaultSession {
     }
 
     #[cfg(test)]
-    pub fn device_id(&self) -> &str {
-        &self.device_id
+    pub fn vault_id(&self) -> &str {
+        &self.vault_id
     }
 
     /// Add an entry without logging or persisting; used for bulk import.
     /// The caller must invoke `log_event` once after all adds to trigger persist.
     /// Returns Err if length limits are violated (same rules as add()).
-    pub fn add_silent(&mut self, input: crate::entry::EntryInput) -> Result<(), String> {
+    pub fn add_silent(&mut self, input: crate::entry::EntryInput) -> Result<(), VaultError> {
         if input.title.chars().count() > 200 {
-            return Err("标题不能超过 200 个字符".into());
+            return Err(VaultError::Invalid("标题不能超过 200 个字符".into()));
         }
         if !input.password.is_empty() && input.password.chars().count() > 1000 {
-            return Err("密码不能超过 1000 个字符".into());
+            return Err(VaultError::Invalid("密码不能超过 1000 个字符".into()));
         }
         let now = now_iso();
         let totp = normalize_totp_or_keep(&input.totp_secret, "");
@@ -657,25 +664,23 @@ impl VaultSession {
     /// Push an audit event, trim to MAX_AUDIT_EVENTS, and persist.
     /// Returns Err if persist fails — callers should propagate so the user
     /// knows the data was not saved (R2).
-    pub fn log_event(&mut self, action: &str, detail: &str) -> Result<(), String> {
+    pub fn log_event(&mut self, action: &str, detail: &str) -> Result<(), VaultError> {
         self.logs
             .push(AuditEvent::new(now_iso(), action, detail.into()));
-        if self.logs.len() > MAX_AUDIT_EVENTS {
-            let drain = self.logs.len() - MAX_AUDIT_EVENTS;
-            self.logs.drain(0..drain);
-        }
-        self.persist()
+        self.trim_logs();
+        self.pending_audit_flush = false;
+        self.persist().map_err(VaultError::Io)
     }
 
     pub fn add(
         &mut self,
         input: crate::entry::EntryInput,
-    ) -> Result<crate::entry::EntryMeta, String> {
+    ) -> Result<crate::entry::EntryMeta, VaultError> {
         if input.title.chars().count() > 200 {
-            return Err("标题不能超过 200 个字符".into());
+            return Err(VaultError::Invalid("标题不能超过 200 个字符".into()));
         }
         if !input.password.is_empty() && input.password.chars().count() > 1000 {
-            return Err("密码不能超过 1000 个字符".into());
+            return Err(VaultError::Invalid("密码不能超过 1000 个字符".into()));
         }
         let now = now_iso();
         let title = input.title.clone();
@@ -699,18 +704,18 @@ impl VaultSession {
         Ok(meta)
     }
 
-    pub fn update(&mut self, id: &str, input: crate::entry::EntryInput) -> Result<(), String> {
+    pub fn update(&mut self, id: &str, input: crate::entry::EntryInput) -> Result<(), VaultError> {
         if input.title.chars().count() > 200 {
-            return Err("标题不能超过 200 个字符".into());
+            return Err(VaultError::Invalid("标题不能超过 200 个字符".into()));
         }
         if !input.password.is_empty() && input.password.chars().count() > 1000 {
-            return Err("密码不能超过 1000 个字符".into());
+            return Err(VaultError::Invalid("密码不能超过 1000 个字符".into()));
         }
         let entry = self
             .entries
             .iter_mut()
             .find(|e| e.id == id)
-            .ok_or("entry not found")?;
+            .ok_or(VaultError::NotFound)?;
         entry.title = input.title.clone();
         entry.kind = input.kind;
         entry.username = input.username;
@@ -732,21 +737,21 @@ impl VaultSession {
         Ok(())
     }
 
-    pub fn delete(&mut self, id: &str) -> Result<(), String> {
+    pub fn delete(&mut self, id: &str) -> Result<(), VaultError> {
         let title = self
             .entries
             .iter()
             .find(|e| e.id == id)
             .map(|e| e.title.clone())
-            .ok_or_else(|| "entry not found".to_string())?;
+            .ok_or(VaultError::NotFound)?;
         self.entries.retain(|e| e.id != id);
         self.log_event(audit::ENTRY_DELETED, &format!("删除条目：{title}"))?;
         Ok(())
     }
 
-    pub fn rename_tag(&mut self, old: &str, new: &str) -> Result<(), String> {
+    pub fn rename_tag(&mut self, old: &str, new: &str) -> Result<(), VaultError> {
         if new.trim().is_empty() {
-            return Err("标签名不能为空".into());
+            return Err(VaultError::Invalid("标签名不能为空".into()));
         }
         let mut touched = 0;
         for entry in self.entries.iter_mut() {
@@ -761,13 +766,13 @@ impl VaultSession {
             }
         }
         if touched == 0 {
-            return Err("标签不存在".into());
+            return Err(VaultError::NotFound);
         }
         self.log_event(audit::TAG_RENAMED, &format!("重命名标签：{old} → {new}"))?;
         Ok(())
     }
 
-    pub fn delete_tag(&mut self, tag: &str) -> Result<(), String> {
+    pub fn delete_tag(&mut self, tag: &str) -> Result<(), VaultError> {
         let mut touched = 0;
         for entry in self.entries.iter_mut() {
             let before = entry.tags.len();
@@ -778,19 +783,47 @@ impl VaultSession {
             }
         }
         if touched == 0 {
-            return Err("标签不存在".into());
+            return Err(VaultError::NotFound);
         }
         self.log_event(audit::TAG_DELETED, &format!("删除标签：{tag}"))?;
         Ok(())
     }
 
+    /// Queue an audit event without persisting (deferred flush). Entry
+    /// mutations persist immediately; clipboard-only events accumulate in
+    /// memory and are flushed on the next real write, on lock, or by the
+    /// periodic flusher.
+    pub fn log_event_deferred(&mut self, action: &str, detail: &str) {
+        self.logs
+            .push(AuditEvent::new(now_iso(), action, detail.into()));
+        self.trim_logs();
+        self.pending_audit_flush = true;
+    }
+
+    /// Flush queued audit events to disk (no-op when nothing is pending).
+    pub fn flush_audit(&mut self) -> Result<(), VaultError> {
+        if !self.pending_audit_flush {
+            return Ok(());
+        }
+        self.pending_audit_flush = false;
+        self.persist().map_err(VaultError::Io)
+    }
+
+    fn trim_logs(&mut self) {
+        if self.logs.len() > MAX_AUDIT_EVENTS {
+            let drain = self.logs.len() - MAX_AUDIT_EVENTS;
+            self.logs.drain(0..drain);
+        }
+    }
+
     fn persist(&mut self) -> Result<(), String> {
+        self.pending_audit_flush = false;
         self.revision += 1;
         let file = VaultFileV2 {
             entries: self.entries.clone(),
             logs: self.logs.clone(),
             revision: self.revision,
-            device_id: self.device_id.clone(),
+            vault_id: self.vault_id.clone(),
         };
         let mut plaintext = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
         let (nonce, ct) = crypto::encrypt(&self.dek, &plaintext);
@@ -956,14 +989,14 @@ mod tests {
     }
 
     #[test]
-    fn device_id_stable_across_loads() {
+    fn vault_id_stable_across_loads() {
         let paths = tmp_paths();
         create_at(&paths, "pw").unwrap();
         let s1 = load_at(&paths, "pw").unwrap();
-        let id1 = s1.device_id().to_string();
+        let id1 = s1.vault_id().to_string();
         drop(s1);
         let s2 = load_at(&paths, "pw").unwrap();
-        assert_eq!(s2.device_id(), id1);
+        assert_eq!(s2.vault_id(), id1);
     }
 
     #[test]
@@ -1343,6 +1376,60 @@ mod tests {
             .unwrap();
         let cfg = paths.read_config();
         assert_eq!(cfg.vault_dir.as_deref(), Some("/custom/path"));
+    }
+
+    // ── injected IO failures (R2 coverage) ─────────────────────────────────
+
+    #[test]
+    fn add_returns_err_when_vault_dir_removed() {
+        // Create vault in a temp dir, then remove the dir to force IO failures.
+        let dir = std::env::temp_dir()
+            .join(format!("vaulto-fail-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let paths = VaultPaths::new(dir.join("vault.enc"), dir.join("config.json"));
+        create_at(&paths, "pw").unwrap();
+        let mut s = load_at(&paths, "pw").unwrap();
+        // Remove the directory so writes fail.
+        fs::remove_dir_all(&dir).unwrap();
+        match s.add(make_input("Doomed")) {
+            Err(VaultError::Io(_)) => {}
+            other => panic!("expected Io error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn log_event_propagates_persist_error_when_dir_removed() {
+        let dir = std::env::temp_dir()
+            .join(format!("vaulto-fail2-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let paths = VaultPaths::new(dir.join("vault.enc"), dir.join("config.json"));
+        create_at(&paths, "pw").unwrap();
+        let mut s = load_at(&paths, "pw").unwrap();
+        // Add one entry first (succeeds).
+        s.add(make_input("Good")).unwrap();
+        // Now remove the dir so the NEXT persist fails.
+        fs::remove_dir_all(&dir).unwrap();
+        match s.add(make_input("Doomed")) {
+            Err(VaultError::Io(_)) => {}
+            other => panic!("expected Io error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn deferred_audit_no_disk_write_on_copy() {
+        // log_event_deferred should NOT write to disk — revision stays constant.
+        let paths = tmp_paths();
+        create_at(&paths, "pw").unwrap();
+        let mut s = load_at(&paths, "pw").unwrap();
+        let rev_before = s.revision();
+        s.log_event_deferred(crate::entry::audit::PASSWORD_COPIED, "复制密码：X");
+        // Revision only increments on persist; deferred = no persist yet.
+        assert_eq!(s.revision(), rev_before, "deferred must not trigger persist");
+        assert!(s.pending_audit_flush, "pending flag must be set");
+        // flush_audit persists and increments revision.
+        s.flush_audit().unwrap();
+        assert_eq!(s.revision(), rev_before + 1);
+        assert!(!s.pending_audit_flush, "pending flag must be cleared");
     }
 
     #[test]

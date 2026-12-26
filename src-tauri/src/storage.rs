@@ -89,20 +89,14 @@ impl VaultPaths {
             Some(custom) if fs::create_dir_all(&custom).is_ok() => PathBuf::from(custom),
             _ => default_vault_dir(),
         };
-        Self {
-            vault: dir.join("vault.enc"),
-            config,
-        }
+        Self::new(dir.join("vault.enc"), config)
     }
 
     /// Vault path inside an explicit directory; config stays at the default.
     #[allow(dead_code)]
     pub fn for_dir(dir: &Path) -> Self {
         let _ = fs::create_dir_all(dir);
-        Self {
-            vault: dir.join("vault.enc"),
-            config: default_config_path(),
-        }
+        Self::new(dir.join("vault.enc"), default_config_path())
     }
 
     pub fn vault(&self) -> &Path {

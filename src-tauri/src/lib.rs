@@ -2,6 +2,7 @@
 mod commands;
 mod crypto;
 mod entry;
+mod error;
 mod events;
 mod generator;
 mod import_export;

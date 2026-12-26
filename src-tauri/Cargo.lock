@@ -3723,6 +3723,7 @@ dependencies = [
  "serde_json",
  "tauri",
  "tauri-build",
+ "thiserror 2.0.24",
  "uuid",
  "zeroize",
 ]

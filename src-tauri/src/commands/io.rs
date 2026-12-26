@@ -1,6 +1,6 @@
 // commands/io.rs — audit logs, vault location, and import/export commands.
-use crate::entry::EntryInput;
-use crate::entry::{audit, AuditEvent};
+use crate::entry::{audit, AuditEvent, EntryInput};
+use crate::error::AppError;
 use crate::import_export::ImportResult;
 use tauri::State;
 
@@ -10,7 +10,7 @@ use super::{lock_inner, with_session, with_session_ref, AppState};
 const MAX_IMPORT_SIZE: u64 = 10 * 1024 * 1024;
 
 #[tauri::command]
-pub fn list_audit_logs(state: State<AppState>) -> Result<Vec<AuditEvent>, String> {
+pub fn list_audit_logs(state: State<AppState>) -> Result<Vec<AuditEvent>, AppError> {
     with_session_ref(&state, |s| Ok(s.logs()))
 }
 
@@ -24,23 +24,23 @@ pub fn set_vault_location(
     new_dir: String,
     delete_old: bool,
     state: State<AppState>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let inner = lock_inner(&state);
     if inner.session.is_some() {
-        return Err("请先锁定密码库，再更改存储目录".into());
+        return Err(AppError::Invalid("请先锁定密码库，再更改存储目录".into()));
     }
     drop(inner);
-    crate::vault::set_vault_dir(&new_dir, delete_old)
+    crate::vault::set_vault_dir(&new_dir, delete_old).map_err(AppError::Io)
 }
 
 #[tauri::command]
-pub fn reset_vault_location(delete_custom: bool, state: State<AppState>) -> Result<(), String> {
+pub fn reset_vault_location(delete_custom: bool, state: State<AppState>) -> Result<(), AppError> {
     let inner = lock_inner(&state);
     if inner.session.is_some() {
-        return Err("请先锁定密码库，再更改存储目录".into());
+        return Err(AppError::Invalid("请先锁定密码库，再更改存储目录".into()));
     }
     drop(inner);
-    crate::vault::reset_vault_dir(delete_custom)
+    crate::vault::reset_vault_dir(delete_custom).map_err(AppError::Io)
 }
 
 #[tauri::command]
@@ -68,24 +68,20 @@ pub async fn export_vault(
     path: String,
     overwrite: bool,
     state: State<'_, AppState>,
-) -> Result<u32, String> {
+) -> Result<u32, AppError> {
     let entries = with_session_ref(&state, |s| Ok(s.all_entries()))?;
     let content = match format.as_str() {
         "bitwarden" => crate::import_export::export_bitwarden(&entries),
         "onepassword" => crate::import_export::export_onepassword(&entries),
-        other => return Err(format!("未知格式：{other}")),
+        other => return Err(AppError::Invalid(format!("未知格式：{other}"))),
     };
     let count = entries.len() as u32;
-    // R-export: refuse to silently overwrite an existing file unless the
-    // frontend explicitly confirmed (overwrite=true).
     let out_path = std::path::PathBuf::from(&path);
     if !overwrite && out_path.exists() {
-        return Err("__FILE_EXISTS__".into());
+        return Err(AppError::FileExists);
     }
-    // BOM keeps Excel from garbling non-ASCII CSV content.
     let bytes = crate::import_export::with_bom(&content);
-    std::fs::write(&out_path, bytes).map_err(|e| format!("写入文件失败：{e}"))?;
-    // Log after the file is on disk; persist failure surfaces to the user.
+    std::fs::write(&out_path, bytes).map_err(|e| AppError::Io(format!("写入文件失败：{e}")))?;
     with_session(&state, |s| {
         s.log_event(
             audit::EXPORTED,
@@ -100,27 +96,26 @@ pub async fn import_vault(
     format: String,
     path: String,
     state: State<'_, AppState>,
-) -> Result<ImportResult, String> {
-    // Size guard before reading anything into memory.
-    let meta = std::fs::metadata(&path).map_err(|e| format!("读取文件信息失败：{e}"))?;
+) -> Result<ImportResult, AppError> {
+    let meta = std::fs::metadata(&path)
+        .map_err(|e| AppError::Io(format!("读取文件信息失败：{e}")))?;
     if meta.len() > MAX_IMPORT_SIZE {
-        return Err(format!(
+        return Err(AppError::Invalid(format!(
             "文件过大（{} 字节），最大支持 10 MiB",
             meta.len()
-        ));
+        )));
     }
-    let content = std::fs::read_to_string(&path).map_err(|e| format!("读取文件失败：{e}"))?;
+    let content = std::fs::read_to_string(&path)
+        .map_err(|e| AppError::Io(format!("读取文件失败：{e}")))?;
     let rows = match format.as_str() {
         "bitwarden" => crate::import_export::parse_bitwarden(&content),
         "onepassword" => crate::import_export::parse_onepassword(&content),
-        other => return Err(format!("未知格式：{other}")),
+        other => return Err(AppError::Invalid(format!("未知格式：{other}"))),
     };
     let mut imported = 0u32;
     let mut skipped = 0u32;
     let mut errors: Vec<String> = Vec::new();
     with_session(&state, |session| {
-        // Duplicate detection: skip rows whose (title, username) already
-        // exists in the vault or earlier in this same import batch.
         let mut seen: std::collections::HashSet<(String, String)> = session
             .all_entries()
             .into_iter()
@@ -150,7 +145,7 @@ pub async fn import_vault(
                             imported += 1;
                         }
                         Err(e) => {
-                            errors.push(e);
+                            errors.push(e.to_string());
                             skipped += 1;
                         }
                     }

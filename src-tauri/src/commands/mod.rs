@@ -3,7 +3,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::State;
 
-use crate::vault::VaultSession;
+use crate::error::AppError;
+use crate::vault::{VaultError, VaultSession};
 
 pub mod clipboard;
 pub mod entries;
@@ -77,26 +78,26 @@ pub fn touch(state: &State<AppState>) {
 }
 
 /// Run `f` with mutable access to the VaultSession, touching the activity
-/// timer beforehand and returning Err if the vault is locked.
+/// timer beforehand and returning Err(AppError::Locked) if the vault is locked.
 pub fn with_session<T>(
     state: &State<AppState>,
-    f: impl FnOnce(&mut VaultSession) -> Result<T, String>,
-) -> Result<T, String> {
+    f: impl FnOnce(&mut VaultSession) -> Result<T, VaultError>,
+) -> Result<T, AppError> {
     let mut inner = lock_inner(state);
     inner.last_active = Instant::now();
-    let session = inner.session.as_mut().ok_or("vault is locked")?;
-    f(session)
+    let session = inner.session.as_mut().ok_or(AppError::Locked)?;
+    f(session).map_err(AppError::from)
 }
 
 /// Run `f` with read-only access to the VaultSession.
 pub fn with_session_ref<T>(
     state: &State<AppState>,
-    f: impl FnOnce(&VaultSession) -> Result<T, String>,
-) -> Result<T, String> {
+    f: impl FnOnce(&VaultSession) -> Result<T, VaultError>,
+) -> Result<T, AppError> {
     let mut inner = lock_inner(state);
     inner.last_active = Instant::now();
-    let session = inner.session.as_ref().ok_or("vault is locked")?;
-    f(session)
+    let session = inner.session.as_ref().ok_or(AppError::Locked)?;
+    f(session).map_err(AppError::from)
 }
 
 // ---------------------------------------------------------------------------
