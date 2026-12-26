@@ -96,6 +96,7 @@ impl VaultPaths {
     }
 
     /// Vault path inside an explicit directory; config stays at the default.
+    #[allow(dead_code)]
     pub fn for_dir(dir: &Path) -> Self {
         let _ = fs::create_dir_all(dir);
         Self {

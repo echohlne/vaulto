@@ -14,6 +14,7 @@ pub mod audit {
     pub const ENTRY_DELETED: &str = "entry_deleted";
     pub const PASSWORD_COPIED: &str = "password_copied";
     pub const USERNAME_COPIED: &str = "username_copied";
+    pub const TOTP_COPIED: &str = "totp_copied";
     pub const MASTER_PASSWORD_CHANGED: &str = "master_password_changed";
     pub const TAG_RENAMED: &str = "tag_renamed";
     pub const TAG_DELETED: &str = "tag_deleted";
@@ -33,6 +34,7 @@ pub mod audit {
             ENTRY_DELETED => "删除条目",
             PASSWORD_COPIED => "复制密码",
             USERNAME_COPIED => "复制用户名",
+            TOTP_COPIED => "复制 TOTP 密钥",
             MASTER_PASSWORD_CHANGED => "修改主密码",
             TAG_RENAMED => "重命名标签",
             TAG_DELETED => "删除标签",
@@ -59,6 +61,7 @@ pub mod audit {
                 ENTRY_DELETED,
                 PASSWORD_COPIED,
                 USERNAME_COPIED,
+                TOTP_COPIED,
                 MASTER_PASSWORD_CHANGED,
                 TAG_RENAMED,
                 TAG_DELETED,
@@ -79,16 +82,24 @@ pub mod audit {
 }
 
 /// A single audit log entry stored inside the encrypted vault file.
-/// `ts` uses the `unix:<secs>` epoch format shared with Entry timestamps.
-/// `detail` must never contain passwords. `label` is filled from audit::label
-/// at write time so the frontend renders it without a local mapping.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct AuditEvent {
     pub ts: String,
     pub action: String,
     pub detail: String,
     #[serde(default)]
     pub label: String,
+}
+
+impl std::fmt::Debug for AuditEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuditEvent")
+            .field("ts", &self.ts)
+            .field("action", &self.action)
+            .field("label", &self.label)
+            // detail intentionally omitted — may contain entry titles
+            .finish()
+    }
 }
 
 impl AuditEvent {
@@ -105,12 +116,21 @@ impl AuditEvent {
 
 /// Entry kind. New variants may be added in future versions;
 /// unknown variants round-trip safely as `Unknown` via `#[serde(other)]`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum EntryKind {
     Login,
     #[serde(other)]
     Unknown,
+}
+
+impl std::fmt::Debug for EntryKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EntryKind::Login => write!(f, "Login"),
+            EntryKind::Unknown => write!(f, "Unknown"),
+        }
+    }
 }
 
 impl Default for EntryKind {
@@ -119,17 +139,17 @@ impl Default for EntryKind {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Full entry — stored encrypted. `Debug` redacts sensitive fields.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Entry {
     pub id: String,
     pub title: String,
     #[serde(default)]
     pub kind: EntryKind,
-    // Login fields (always present for Login kind)
     pub username: String,
     pub password: String,
     pub url: String,
-    // TOTP secret (RFC 4648 base32 seed, empty = none)
+    /// TOTP secret (RFC 4648 base32 seed, empty = none).
     #[serde(default)]
     pub totp_secret: String,
     pub notes: String,
@@ -139,8 +159,22 @@ pub struct Entry {
     pub updated_at: String,
 }
 
-/// Metadata returned to the frontend — password field excluded.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl std::fmt::Debug for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Entry")
+            .field("id", &self.id)
+            .field("title", &self.title)
+            .field("kind", &self.kind)
+            .field("username", &self.username)
+            .field("password", &"[redacted]")
+            .field("totp_secret", &if self.totp_secret.is_empty() { "[none]" } else { "[redacted]" })
+            .field("tags", &self.tags)
+            .finish()
+    }
+}
+
+/// Metadata returned to the frontend — password excluded, TOTP exposed as bool.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct EntryMeta {
     pub id: String,
     pub title: String,
@@ -148,13 +182,26 @@ pub struct EntryMeta {
     pub kind: EntryKind,
     pub username: String,
     pub url: String,
-    #[serde(default)]
-    pub totp_secret: String,
+    /// True when the entry has a TOTP secret; the secret itself is never sent
+    /// in the list response (use get_totp_secret for the actual value).
+    pub has_totp: bool,
     pub notes: String,
     #[serde(default)]
     pub tags: Vec<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+impl std::fmt::Debug for EntryMeta {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EntryMeta")
+            .field("id", &self.id)
+            .field("title", &self.title)
+            .field("kind", &self.kind)
+            .field("username", &self.username)
+            .field("has_totp", &self.has_totp)
+            .finish()
+    }
 }
 
 impl From<&Entry> for EntryMeta {
@@ -165,7 +212,7 @@ impl From<&Entry> for EntryMeta {
             kind: e.kind.clone(),
             username: e.username.clone(),
             url: e.url.clone(),
-            totp_secret: e.totp_secret.clone(),
+            has_totp: !e.totp_secret.is_empty(),
             notes: e.notes.clone(),
             tags: e.tags.clone(),
             created_at: e.created_at.clone(),
@@ -174,7 +221,8 @@ impl From<&Entry> for EntryMeta {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Input from the frontend for add/update. `Debug` redacts sensitive fields.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct EntryInput {
     pub title: String,
     #[serde(default)]
@@ -187,4 +235,16 @@ pub struct EntryInput {
     pub notes: String,
     #[serde(default)]
     pub tags: Vec<String>,
+}
+
+impl std::fmt::Debug for EntryInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EntryInput")
+            .field("title", &self.title)
+            .field("kind", &self.kind)
+            .field("username", &self.username)
+            .field("password", &"[redacted]")
+            .field("totp_secret", &if self.totp_secret.is_empty() { "[none]" } else { "[redacted]" })
+            .finish()
+    }
 }

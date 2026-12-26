@@ -7,7 +7,8 @@ export interface EntryMeta {
   kind: string;
   username: string;
   url: string;
-  totp_secret: string;
+  /** True when the entry has a TOTP secret; use getTotpSecret() to retrieve it. */
+  has_totp: boolean;
   notes: string;
   tags: string[];
   created_at: string;
@@ -25,8 +26,7 @@ export interface EntryInput {
   tags: string[];
 }
 
-/** Format a timestamp string from Rust in the user's LOCAL timezone.
- *  Vault stores `unix:<secs>`; display uses local time (not UTC). */
+/** Format a timestamp string from Rust in the user's LOCAL timezone. */
 export function formatTs(ts: string): string {
   if (ts.startsWith('unix:')) {
     const secs = parseInt(ts.slice(5), 10);
@@ -52,6 +52,8 @@ export const api = {
   listEntries: (): Promise<EntryMeta[]> => invoke("list_entries"),
   getPassword: (entryId: string): Promise<string> =>
     invoke("get_password", { entryId }),
+  getTotpSecret: (entryId: string): Promise<string> =>
+    invoke("get_totp_secret", { entryId }),
   addEntry: (entry: EntryInput): Promise<EntryMeta> =>
     invoke("add_entry", { entry }),
   updateEntry: (entryId: string, entry: EntryInput): Promise<void> =>
@@ -64,6 +66,8 @@ export const api = {
     invoke("copy_password", { entryId }),
   copyUsername: (entryId: string): Promise<void> =>
     invoke("copy_username", { entryId }),
+  copyTotpSecret: (entryId: string): Promise<void> =>
+    invoke("copy_totp_secret", { entryId }),
   changeMasterPassword: (oldPassword: string, newPassword: string): Promise<void> =>
     invoke("change_master_password", { oldPassword, newPassword }),
   listAuditLogs: (): Promise<AuditLog[]> =>
@@ -80,8 +84,8 @@ export const api = {
     invoke("delete_tag", { tag }),
   defaultExportPath: (format: string): Promise<string> =>
     invoke("default_export_path", { format }),
-  exportVault: (format: string, path: string): Promise<number> =>
-    invoke("export_vault", { format, path }),
+  exportVault: (format: string, path: string, overwrite = false): Promise<number> =>
+    invoke("export_vault", { format, path, overwrite }),
   importVault: (format: string, path: string): Promise<ImportResult> =>
     invoke("import_vault", { format, path }),
 };
@@ -90,7 +94,6 @@ export interface AuditLog {
   ts: string;
   action: string;
   detail: string;
-  /** Server-populated label for the action (empty for pre-label vaults). */
   label?: string;
 }
 

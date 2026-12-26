@@ -4,9 +4,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
-use crate::crypto::{self, KdfParams};
+use crate::crypto::{self, DecryptError, KdfParams};
 use crate::entry::audit;
-pub use crate::entry::AuditEvent as VaultAuditEvent;
 use crate::entry::{AuditEvent, Entry};
 use crate::storage::{VaultPaths, VaultoConfig};
 
@@ -25,6 +24,52 @@ const V2_HEADER_LEN: usize =
 
 /// Maximum number of audit events retained in the vault file.
 const MAX_AUDIT_EVENTS: usize = 500;
+
+/// KDF parameter safety bounds — values outside these ranges indicate a
+/// corrupt or maliciously crafted file; we reject rather than OOM/hang.
+const KDF_M_KIB_MIN: u32 = 8;
+const KDF_M_KIB_MAX: u32 = 1 << 20; // 1 GiB
+const KDF_T_MIN: u32 = 1;
+const KDF_T_MAX: u32 = 16;
+const KDF_P_MIN: u32 = 1;
+const KDF_P_MAX: u32 = 16;
+
+// ---------------------------------------------------------------------------
+// Typed vault error
+// ---------------------------------------------------------------------------
+
+/// Typed vault error so command handlers can distinguish wrong-password from
+/// infrastructure failures without substring-matching.
+#[derive(Debug)]
+pub enum VaultError {
+    /// AEAD tag mismatch on the DEK wrap or data decrypt — wrong password.
+    WrongPassword,
+    /// File is structurally invalid or corrupt.
+    Corrupted(String),
+    /// OS / IO error reading or writing.
+    Io(String),
+    /// JSON parse error after successful decryption.
+    Parse(String),
+}
+
+impl std::fmt::Display for VaultError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            VaultError::WrongPassword => write!(f, "主密码错误"),
+            VaultError::Corrupted(s) => write!(f, "密码库文件损坏：{s}"),
+            VaultError::Io(s) => write!(f, "文件读写错误：{s}"),
+            VaultError::Parse(s) => write!(f, "数据解析失败：{s}"),
+        }
+    }
+}
+
+impl From<DecryptError> for VaultError {
+    fn from(e: DecryptError) -> Self {
+        match e {
+            DecryptError::AuthFailed => VaultError::WrongPassword,
+        }
+    }
+}
 
 /// Current plaintext shape inside the data ciphertext.
 #[derive(Serialize, Deserialize)]
@@ -93,11 +138,27 @@ pub fn create(master_password: &str) -> Result<(), String> {
     create_at(&paths, master_password)
 }
 
+/// Load, returning a String error (kept for non-command callers / tests).
+#[allow(dead_code)]
 pub fn load(master_password: &str) -> Result<VaultSession, String> {
+    load_typed(master_password).map_err(|e| e.to_string())
+}
+
+/// Load, returning a typed VaultError (for the unlock command throttle logic).
+pub fn load_typed(master_password: &str) -> Result<VaultSession, VaultError> {
     load_at(&VaultPaths::resolve_default(), master_password)
 }
 
+#[allow(dead_code)]
 pub fn change_password(old: &str, new: &str) -> Result<(), String> {
+    change_password_at(&VaultPaths::resolve_default(), old, new)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Change password, returning the new header bytes for in-memory session update.
+/// Typed variant used by change_master_password command.
+pub fn change_password_typed(old: &str, new: &str) -> Result<Vec<u8>, VaultError> {
     change_password_at(&VaultPaths::resolve_default(), old, new)
 }
 
@@ -115,11 +176,6 @@ pub fn reset_vault_dir(delete_custom: bool) -> Result<(), String> {
 // Vault-directory moves (path-injectable).
 // ---------------------------------------------------------------------------
 
-/// Move the vault to a new directory:
-/// 1. Copy vault.enc (+ .bak if present) to the new location.
-/// 2. Write config.json pointing at the new directory.
-/// 3. Optionally remove the old files.
-/// The vault must be LOCKED when this is called (enforced by the command layer).
 fn set_vault_dir_at(from: &VaultPaths, new_dir: &str, delete_old: bool) -> Result<(), String> {
     let new_path = PathBuf::from(new_dir);
     fs::create_dir_all(&new_path).map_err(|e| format!("无法创建目录：{e}"))?;
@@ -154,7 +210,6 @@ fn set_vault_dir_at(from: &VaultPaths, new_dir: &str, delete_old: bool) -> Resul
     Ok(())
 }
 
-/// Reset to the default directory (removes vault_dir from config).
 fn reset_vault_dir_at(from: &VaultPaths, delete_custom: bool) -> Result<(), String> {
     let cfg = from.read_config();
     let Some(custom) = cfg.vault_dir.filter(|s| !s.is_empty()) else {
@@ -186,6 +241,28 @@ fn reset_vault_dir_at(from: &VaultPaths, delete_custom: bool) -> Result<(), Stri
 // Create / load / change-password (path-injectable core).
 // ---------------------------------------------------------------------------
 
+fn validate_kdf_params(kdf: &KdfParams) -> Result<(), VaultError> {
+    if kdf.m_kib < KDF_M_KIB_MIN || kdf.m_kib > KDF_M_KIB_MAX {
+        return Err(VaultError::Corrupted(format!(
+            "m_kib {} out of safe range [{}, {}]",
+            kdf.m_kib, KDF_M_KIB_MIN, KDF_M_KIB_MAX
+        )));
+    }
+    if kdf.t < KDF_T_MIN || kdf.t > KDF_T_MAX {
+        return Err(VaultError::Corrupted(format!(
+            "t {} out of safe range [{}, {}]",
+            kdf.t, KDF_T_MIN, KDF_T_MAX
+        )));
+    }
+    if kdf.p < KDF_P_MIN || kdf.p > KDF_P_MAX {
+        return Err(VaultError::Corrupted(format!(
+            "p {} out of safe range [{}, {}]",
+            kdf.p, KDF_P_MIN, KDF_P_MAX
+        )));
+    }
+    Ok(())
+}
+
 fn build_header(
     kdf: &KdfParams,
     salt: &[u8; crypto::SALT_LEN],
@@ -214,9 +291,9 @@ struct DecodedV2 {
     device_id: String,
 }
 
-fn decode_v2(master_password: &str, blob: &[u8]) -> Result<DecodedV2, String> {
+fn decode_v2(master_password: &str, blob: &[u8]) -> Result<DecodedV2, VaultError> {
     if blob.len() < V2_HEADER_LEN + crypto::NONCE_LEN + 16 {
-        return Err("vault file corrupted or too short".into());
+        return Err(VaultError::Corrupted("file too short".into()));
     }
     let rd_u32 = |off: usize| u32::from_le_bytes(blob[off..off + 4].try_into().unwrap());
     let kdf = KdfParams {
@@ -224,6 +301,9 @@ fn decode_v2(master_password: &str, blob: &[u8]) -> Result<DecodedV2, String> {
         t: rd_u32(5),
         p: rd_u32(9),
     };
+    // R4: validate KDF params before invoking Argon2 to prevent OOM/hang.
+    validate_kdf_params(&kdf)?;
+
     let salt: [u8; crypto::SALT_LEN] = blob[13..13 + crypto::SALT_LEN].try_into().unwrap();
     let wrap_nonce: [u8; crypto::NONCE_LEN] = blob
         [13 + crypto::SALT_LEN..13 + crypto::SALT_LEN + crypto::NONCE_LEN]
@@ -236,14 +316,20 @@ fn decode_v2(master_password: &str, blob: &[u8]) -> Result<DecodedV2, String> {
         .unwrap();
     let data_ct = &blob[V2_HEADER_LEN + crypto::NONCE_LEN..];
 
-    let mut kek = crypto::derive_key_with_params(master_password, &salt, &kdf);
-    let dek_bytes = crypto::decrypt(&kek, &wrap_nonce, wrapped)?;
+    let mut kek = crypto::derive_key_with_params(master_password, &salt, &kdf)
+        .map_err(|e| VaultError::Corrupted(e))?;
+    let dek_bytes = crypto::decrypt(&kek, &wrap_nonce, wrapped)
+        .map_err(VaultError::from)?;
     kek.zeroize();
-    let dek: [u8; crypto::KEY_LEN] = dek_bytes.try_into().map_err(|_| "bad dek".to_string())?;
+    let dek: [u8; crypto::KEY_LEN] = dek_bytes
+        .try_into()
+        .map_err(|_| VaultError::Corrupted("bad dek length".into()))?;
 
-    let plaintext = crypto::decrypt(&dek, &data_nonce, data_ct)?;
-    let file: VaultFileV2 =
-        serde_json::from_slice(&plaintext).map_err(|e| format!("v2 parse error: {e}"))?;
+    let mut plaintext = crypto::decrypt(&dek, &data_nonce, data_ct)
+        .map_err(VaultError::from)?;
+    let file: VaultFileV2 = serde_json::from_slice(&plaintext)
+        .map_err(|e| VaultError::Parse(format!("v2 parse error: {e}")))?;
+    plaintext.zeroize();
     Ok(DecodedV2 {
         dek,
         header: blob[..V2_HEADER_LEN].to_vec(),
@@ -254,46 +340,53 @@ fn decode_v2(master_password: &str, blob: &[u8]) -> Result<DecodedV2, String> {
     })
 }
 
-/// Wrap a freshly minted DEK under the given password, producing the frozen
-/// header a migrated session will persist with.
-fn mint_header_for(master_password: &str) -> Vec<u8> {
+/// Mint a fresh v2 header + DEK under the given password.
+/// Returns (header_bytes, dek) — avoids a double Argon2 invocation.
+fn mint_header_and_dek(master_password: &str) -> (Vec<u8>, [u8; crypto::KEY_LEN]) {
     let salt = crypto::random_salt();
     let kdf = KdfParams::DEFAULT;
-    let mut kek = crypto::derive_key_with_params(master_password, &salt, &kdf);
+    let mut kek = crypto::derive_key(master_password, &salt);
     let dek = crypto::random_key();
     let header = build_header(&kdf, &salt, &kek, &dek);
     kek.zeroize();
-    header
+    (header, dek)
 }
 
 fn unwrap_dek_from_header(
     master_password: &str,
     header: &[u8],
-) -> Result<[u8; crypto::KEY_LEN], String> {
+) -> Result<[u8; crypto::KEY_LEN], VaultError> {
     let rd_u32 = |off: usize| u32::from_le_bytes(header[off..off + 4].try_into().unwrap());
     let kdf = KdfParams {
         m_kib: rd_u32(1),
         t: rd_u32(5),
         p: rd_u32(9),
     };
+    // R4: validate before Argon2.
+    validate_kdf_params(&kdf)?;
+
     let salt: [u8; crypto::SALT_LEN] = header[13..13 + crypto::SALT_LEN].try_into().unwrap();
     let wrap_nonce: [u8; crypto::NONCE_LEN] = header
         [13 + crypto::SALT_LEN..13 + crypto::SALT_LEN + crypto::NONCE_LEN]
         .try_into()
         .unwrap();
     let wrapped = &header[13 + crypto::SALT_LEN + crypto::NONCE_LEN..];
-    let mut kek = crypto::derive_key_with_params(master_password, &salt, &kdf);
-    let dek_bytes = crypto::decrypt(&kek, &wrap_nonce, wrapped)?;
+    let mut kek = crypto::derive_key_with_params(master_password, &salt, &kdf)
+        .map_err(|e| VaultError::Corrupted(e))?;
+    let dek_bytes = crypto::decrypt(&kek, &wrap_nonce, wrapped)
+        .map_err(VaultError::from)?;
     kek.zeroize();
-    dek_bytes.try_into().map_err(|_| "bad dek".to_string())
+    dek_bytes
+        .try_into()
+        .map_err(|_| VaultError::Corrupted("bad dek length".into()))
 }
 
 fn create_at(paths: &VaultPaths, master_password: &str) -> Result<(), String> {
     if paths.vault().exists() {
         return Err("vault already exists".into());
     }
-    let header = mint_header_for(master_password);
-    let dek = unwrap_dek_from_header(master_password, &header)?;
+    // R3/perf: mint_header_and_dek does a single Argon2 (no reload).
+    let (header, dek) = mint_header_and_dek(master_password);
     let file = VaultFileV2 {
         entries: Vec::new(),
         logs: vec![AuditEvent::new(
@@ -304,16 +397,19 @@ fn create_at(paths: &VaultPaths, master_password: &str) -> Result<(), String> {
         revision: 1,
         device_id: uuid::Uuid::new_v4().to_string(),
     };
-    let plaintext = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
+    let mut plaintext = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
     let (nonce, ct) = crypto::encrypt(&dek, &plaintext);
+    plaintext.zeroize();
     let mut blob = header;
     blob.extend_from_slice(&nonce);
     blob.extend_from_slice(&ct);
     paths.write_blob_atomic(&blob)
 }
 
-fn load_at(paths: &VaultPaths, master_password: &str) -> Result<VaultSession, String> {
-    let blob = paths.read_blob()?;
+fn load_at(paths: &VaultPaths, master_password: &str) -> Result<VaultSession, VaultError> {
+    let blob = paths
+        .read_blob()
+        .map_err(|e| VaultError::Io(e))?;
     if blob.first() == Some(&CURRENT_VERSION) {
         let d = decode_v2(master_password, &blob)?;
         return Ok(VaultSession {
@@ -329,8 +425,7 @@ fn load_at(paths: &VaultPaths, master_password: &str) -> Result<VaultSession, St
     // Legacy v0/v1: decrypt with the password-derived key, then upgrade in
     // place to the v2 envelope (fresh DEK wrapped under the same password).
     let (entries, logs) = decode_any(master_password, &blob)?;
-    let header = mint_header_for(master_password);
-    let dek = unwrap_dek_from_header(master_password, &header)?;
+    let (header, dek) = mint_header_and_dek(master_password);
     let mut session = VaultSession {
         dek,
         header,
@@ -340,13 +435,16 @@ fn load_at(paths: &VaultPaths, master_password: &str) -> Result<VaultSession, St
         device_id: uuid::Uuid::new_v4().to_string(),
         paths: VaultPaths::new(paths.vault(), paths.config()),
     };
-    session.persist()?;
+    session.persist().map_err(|e| VaultError::Io(e))?;
     Ok(session)
 }
 
 /// Try the versioned v1 layout, then fall back to the legacy headerless
 /// layout. Returns the decrypted entries/logs of any pre-v2 blob.
-fn decode_any(master_password: &str, blob: &[u8]) -> Result<(Vec<Entry>, Vec<AuditEvent>), String> {
+fn decode_any(
+    master_password: &str,
+    blob: &[u8],
+) -> Result<(Vec<Entry>, Vec<AuditEvent>), VaultError> {
     // v1 layout: [0x01][salt][nonce][ct]
     if blob.len() >= 1 + crypto::SALT_LEN + crypto::NONCE_LEN + 16 {
         let version = blob[0];
@@ -355,7 +453,7 @@ fn decode_any(master_password: &str, blob: &[u8]) -> Result<(Vec<Entry>, Vec<Aud
         let nonce: [u8; crypto::NONCE_LEN] = rest
             [crypto::SALT_LEN..crypto::SALT_LEN + crypto::NONCE_LEN]
             .try_into()
-            .map_err(|_| "bad nonce".to_string())?;
+            .map_err(|_| VaultError::Corrupted("bad nonce".into()))?;
         let ciphertext = &rest[crypto::SALT_LEN + crypto::NONCE_LEN..];
         let key = crypto::derive_key(master_password, salt);
         if let Ok(plaintext) = crypto::decrypt(&key, &nonce, ciphertext) {
@@ -372,17 +470,20 @@ fn decode_any(master_password: &str, blob: &[u8]) -> Result<(Vec<Entry>, Vec<Aud
         let nonce: [u8; crypto::NONCE_LEN] = blob
             [crypto::SALT_LEN..crypto::SALT_LEN + crypto::NONCE_LEN]
             .try_into()
-            .map_err(|_| "bad nonce".to_string())?;
+            .map_err(|_| VaultError::Corrupted("bad nonce".into()))?;
         let ciphertext = &blob[crypto::SALT_LEN + crypto::NONCE_LEN..];
         let key = crypto::derive_key(master_password, salt);
-        let plaintext = crypto::decrypt(&key, &nonce, ciphertext)?;
+        let plaintext = crypto::decrypt(&key, &nonce, ciphertext)
+            .map_err(VaultError::from)?;
         return parse_legacy_plaintext(&plaintext);
     }
 
-    Err("vault file corrupted or too short".into())
+    Err(VaultError::Corrupted("file too short".into()))
 }
 
-fn parse_legacy_plaintext(plaintext: &[u8]) -> Result<(Vec<Entry>, Vec<AuditEvent>), String> {
+fn parse_legacy_plaintext(
+    plaintext: &[u8],
+) -> Result<(Vec<Entry>, Vec<AuditEvent>), VaultError> {
     let trimmed: &[u8] = plaintext
         .iter()
         .position(|&b| !b.is_ascii_whitespace())
@@ -391,61 +492,74 @@ fn parse_legacy_plaintext(plaintext: &[u8]) -> Result<(Vec<Entry>, Vec<AuditEven
     match trimmed.first() {
         Some(b'{') => {
             let file: VaultFileLegacy = serde_json::from_slice(plaintext)
-                .map_err(|e| format!("legacy vault parse error: {e}"))?;
+                .map_err(|e| VaultError::Parse(format!("legacy vault parse error: {e}")))?;
             Ok((file.entries, file.logs))
         }
         Some(b'[') => {
-            // Bare empty array written by the very first create().
             let entries: Vec<Entry> = serde_json::from_slice(plaintext)
-                .map_err(|e| format!("legacy vault parse error: {e}"))?;
+                .map_err(|e| VaultError::Parse(format!("legacy vault parse error: {e}")))?;
             Ok((entries, Vec::new()))
         }
-        _ => Err("legacy vault: unrecognized plaintext shape".into()),
+        _ => Err(VaultError::Corrupted(
+            "legacy vault: unrecognized plaintext shape".into(),
+        )),
     }
 }
 
-/// Decode plaintext from any known pre-v2 version.
 fn migrate_plaintext(
     version: u8,
     plaintext: &[u8],
-) -> Result<(Vec<Entry>, Vec<AuditEvent>), String> {
+) -> Result<(Vec<Entry>, Vec<AuditEvent>), VaultError> {
     match version {
         1 => {
-            let file: VaultFileLegacy =
-                serde_json::from_slice(plaintext).map_err(|e| format!("v1 parse error: {e}"))?;
+            let file: VaultFileLegacy = serde_json::from_slice(plaintext)
+                .map_err(|e| VaultError::Parse(format!("v1 parse error: {e}")))?;
             Ok((file.entries, file.logs))
         }
-        v => Err(format!(
+        v => Err(VaultError::Corrupted(format!(
             "unsupported vault version {v}; please upgrade Vaulto"
-        )),
+        ))),
     }
 }
 
 /// Re-encrypt the vault under a new master password by re-wrapping the DEK.
 /// The data ciphertext is preserved byte-for-byte; only the header changes.
-fn change_password_at(paths: &VaultPaths, old: &str, new: &str) -> Result<(), String> {
-    let mut blob = paths.read_blob()?;
+/// Returns the new header bytes for the caller to swap into the in-memory session.
+fn change_password_at(
+    paths: &VaultPaths,
+    old: &str,
+    new: &str,
+) -> Result<Vec<u8>, VaultError> {
+    let mut blob = paths.read_blob().map_err(|e| VaultError::Io(e))?;
     if blob.first() != Some(&CURRENT_VERSION) {
-        // Legacy file: load (validates the old password, migrates to v2 on
-        // disk), then re-read for the header-only rewrite below.
+        // Legacy file: load (validates old password, migrates to v2 on disk).
         drop(load_at(paths, old)?);
-        blob = paths.read_blob()?;
+        blob = paths.read_blob().map_err(|e| VaultError::Io(e))?;
         if blob.first() != Some(&CURRENT_VERSION) {
-            return Err("vault migration failed".into());
+            return Err(VaultError::Corrupted("vault migration failed".into()));
         }
+    }
+    // R5: length guard before slicing.
+    if blob.len() < V2_HEADER_LEN + crypto::NONCE_LEN + 16 {
+        return Err(VaultError::Corrupted("file too short for v2 header".into()));
     }
     let dek = unwrap_dek_from_header(old, &blob[..V2_HEADER_LEN])?;
 
     let salt = crypto::random_salt();
     let kdf = KdfParams::DEFAULT;
-    let mut new_kek = crypto::derive_key_with_params(new, &salt, &kdf);
-    let mut header = build_header(&kdf, &salt, &new_kek, &dek);
+    let mut new_kek = crypto::derive_key_with_params(new, &salt, &kdf)
+        .map_err(|e| VaultError::Corrupted(e))?;
+    let mut new_header = build_header(&kdf, &salt, &new_kek, &dek);
     new_kek.zeroize();
 
-    let mut new_blob = header.clone();
-    header.zeroize();
+    let mut new_blob = new_header.clone();
+    new_header.zeroize();
     new_blob.extend_from_slice(&blob[V2_HEADER_LEN..]);
-    paths.write_blob_atomic(&new_blob)
+    paths
+        .write_blob_atomic(&new_blob)
+        .map_err(|e| VaultError::Io(e))?;
+    // Return the new header so the command layer can swap it into the session.
+    Ok(new_blob[..V2_HEADER_LEN].to_vec())
 }
 
 impl VaultSession {
@@ -477,6 +591,15 @@ impl VaultSession {
             .ok_or_else(|| "entry not found".to_string())
     }
 
+    /// Return the TOTP secret for an entry (empty string if none).
+    pub fn totp_secret_of(&self, id: &str) -> Result<String, String> {
+        self.entries
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| e.totp_secret.clone())
+            .ok_or_else(|| "entry not found".to_string())
+    }
+
     /// Return all audit events (cloned for the frontend).
     pub fn logs(&self) -> Vec<AuditEvent> {
         self.logs.clone()
@@ -485,6 +608,11 @@ impl VaultSession {
     /// Return a clone of all entries including passwords — used for export.
     pub fn all_entries(&self) -> Vec<Entry> {
         self.entries.clone()
+    }
+
+    /// Swap the frozen v2 header (after a password change).
+    pub fn set_header(&mut self, new_header: Vec<u8>) {
+        self.header = new_header;
     }
 
     #[cfg(test)]
@@ -499,8 +627,16 @@ impl VaultSession {
 
     /// Add an entry without logging or persisting; used for bulk import.
     /// The caller must invoke `log_event` once after all adds to trigger persist.
-    pub fn add_silent(&mut self, input: crate::entry::EntryInput) {
+    /// Returns Err if length limits are violated (same rules as add()).
+    pub fn add_silent(&mut self, input: crate::entry::EntryInput) -> Result<(), String> {
+        if input.title.chars().count() > 200 {
+            return Err("标题不能超过 200 个字符".into());
+        }
+        if !input.password.is_empty() && input.password.chars().count() > 1000 {
+            return Err("密码不能超过 1000 个字符".into());
+        }
         let now = now_iso();
+        let totp = normalize_totp_or_keep(&input.totp_secret, "");
         let entry = Entry {
             id: uuid::Uuid::new_v4().to_string(),
             title: input.title,
@@ -508,26 +644,27 @@ impl VaultSession {
             username: input.username,
             password: input.password,
             url: input.url,
-            totp_secret: input.totp_secret,
+            totp_secret: totp,
             notes: input.notes,
             tags: input.tags,
             created_at: now.clone(),
             updated_at: now,
         };
         self.entries.push(entry);
+        Ok(())
     }
 
     /// Push an audit event, trim to MAX_AUDIT_EVENTS, and persist.
-    pub fn log_event(&mut self, action: &str, detail: &str) {
+    /// Returns Err if persist fails — callers should propagate so the user
+    /// knows the data was not saved (R2).
+    pub fn log_event(&mut self, action: &str, detail: &str) -> Result<(), String> {
         self.logs
             .push(AuditEvent::new(now_iso(), action, detail.into()));
         if self.logs.len() > MAX_AUDIT_EVENTS {
             let drain = self.logs.len() - MAX_AUDIT_EVENTS;
             self.logs.drain(0..drain);
         }
-        if let Err(e) = self.persist() {
-            eprintln!("[vaulto] persist failed after {action}: {e}");
-        }
+        self.persist()
     }
 
     pub fn add(
@@ -542,6 +679,7 @@ impl VaultSession {
         }
         let now = now_iso();
         let title = input.title.clone();
+        let totp = normalize_totp_or_keep(&input.totp_secret, "");
         let entry = Entry {
             id: uuid::Uuid::new_v4().to_string(),
             title: input.title,
@@ -549,7 +687,7 @@ impl VaultSession {
             username: input.username,
             password: input.password,
             url: input.url,
-            totp_secret: input.totp_secret,
+            totp_secret: totp,
             notes: input.notes,
             tags: input.tags,
             created_at: now.clone(),
@@ -557,7 +695,7 @@ impl VaultSession {
         };
         let meta = crate::entry::EntryMeta::from(&entry);
         self.entries.push(entry);
-        self.log_event(audit::ENTRY_ADDED, &format!("添加条目：{title}"));
+        self.log_event(audit::ENTRY_ADDED, &format!("添加条目：{title}"))?;
         Ok(meta)
     }
 
@@ -576,17 +714,21 @@ impl VaultSession {
         entry.title = input.title.clone();
         entry.kind = input.kind;
         entry.username = input.username;
-        // Empty password on edit means "keep the existing one" — the UI never
-        // re-fetches the secret into the form.
+        // Empty password on edit means "keep the existing one".
         if !input.password.is_empty() {
             entry.password = input.password;
         }
         entry.url = input.url;
-        entry.totp_secret = input.totp_secret;
+        // R6: empty totp_secret = keep existing; "__CLEAR__" = erase.
+        if input.totp_secret == "__CLEAR__" {
+            entry.totp_secret = String::new();
+        } else if !input.totp_secret.is_empty() {
+            entry.totp_secret = normalize_totp_or_keep(&input.totp_secret, &entry.totp_secret);
+        }
         entry.notes = input.notes;
         entry.tags = input.tags;
         entry.updated_at = now_iso();
-        self.log_event(audit::ENTRY_UPDATED, &format!("更新条目：{}", input.title));
+        self.log_event(audit::ENTRY_UPDATED, &format!("更新条目：{}", input.title))?;
         Ok(())
     }
 
@@ -598,11 +740,10 @@ impl VaultSession {
             .map(|e| e.title.clone())
             .ok_or_else(|| "entry not found".to_string())?;
         self.entries.retain(|e| e.id != id);
-        self.log_event(audit::ENTRY_DELETED, &format!("删除条目：{title}"));
+        self.log_event(audit::ENTRY_DELETED, &format!("删除条目：{title}"))?;
         Ok(())
     }
 
-    /// Rename a tag across every entry that carries it.
     pub fn rename_tag(&mut self, old: &str, new: &str) -> Result<(), String> {
         if new.trim().is_empty() {
             return Err("标签名不能为空".into());
@@ -622,11 +763,10 @@ impl VaultSession {
         if touched == 0 {
             return Err("标签不存在".into());
         }
-        self.log_event(audit::TAG_RENAMED, &format!("重命名标签：{old} → {new}"));
+        self.log_event(audit::TAG_RENAMED, &format!("重命名标签：{old} → {new}"))?;
         Ok(())
     }
 
-    /// Remove a tag from every entry that carries it.
     pub fn delete_tag(&mut self, tag: &str) -> Result<(), String> {
         let mut touched = 0;
         for entry in self.entries.iter_mut() {
@@ -640,12 +780,10 @@ impl VaultSession {
         if touched == 0 {
             return Err("标签不存在".into());
         }
-        self.log_event(audit::TAG_DELETED, &format!("删除标签：{tag}"));
+        self.log_event(audit::TAG_DELETED, &format!("删除标签：{tag}"))?;
         Ok(())
     }
 
-    /// Persist the session: bump revision, re-encrypt data with the DEK, and
-    /// write atomically through VaultPaths with the frozen header verbatim.
     fn persist(&mut self) -> Result<(), String> {
         self.revision += 1;
         let file = VaultFileV2 {
@@ -654,12 +792,68 @@ impl VaultSession {
             revision: self.revision,
             device_id: self.device_id.clone(),
         };
-        let plaintext = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
+        let mut plaintext = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
         let (nonce, ct) = crypto::encrypt(&self.dek, &plaintext);
+        plaintext.zeroize();
         let mut blob = self.header.clone();
         blob.extend_from_slice(&nonce);
         blob.extend_from_slice(&ct);
         self.paths.write_blob_atomic(&blob)
+    }
+}
+
+/// Normalize a TOTP value: parse otpauth:// URIs, strip spaces/dashes,
+/// uppercase. Returns `fallback` on empty input (keep-existing semantics).
+/// Returns the raw input if it cannot be validated (import rows log the error
+/// separately; we don't silently drop the value here).
+pub fn normalize_totp_or_keep(raw: &str, fallback: &str) -> String {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return fallback.to_string();
+    }
+    if let Some(normalized) = normalize_totp(raw) {
+        normalized
+    } else {
+        // Can't normalize — keep raw so user can fix it rather than silently losing it.
+        raw.to_string()
+    }
+}
+
+/// Normalize a TOTP seed: strip otpauth:// URI, normalize base32.
+/// Returns None for clearly invalid values (non-base32 non-URI).
+pub fn normalize_totp(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Some(String::new());
+    }
+    if raw.to_lowercase().starts_with("otpauth://") {
+        // Extract secret= query param.
+        let query = raw.split('?').nth(1)?;
+        let secret = query
+            .split('&')
+            .find(|p| p.to_lowercase().starts_with("secret="))?
+            .splitn(2, '=')
+            .nth(1)?;
+        let normalized: String = secret
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '-')
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        return Some(normalized);
+    }
+    // Bare base32: strip spaces/dashes, uppercase.
+    let normalized: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if normalized
+        .chars()
+        .all(|c| matches!(c, 'A'..='Z' | '2'..='7' | '='))
+    {
+        Some(normalized)
+    } else {
+        None
     }
 }
 
@@ -688,6 +882,19 @@ mod tests {
         VaultPaths::new(dir.join("vault.enc"), config)
     }
 
+    fn make_input(title: &str) -> EntryInput {
+        EntryInput {
+            kind: Default::default(),
+            totp_secret: String::new(),
+            title: title.into(),
+            username: "u".into(),
+            password: "p".into(),
+            url: "".into(),
+            notes: "".into(),
+            tags: vec![],
+        }
+    }
+
     // ── format v2 ───────────────────────────────────────────────────────────
 
     #[test]
@@ -700,10 +907,14 @@ mod tests {
     }
 
     #[test]
-    fn wrong_password_fails_v2() {
+    fn wrong_password_returns_wrong_password_variant() {
         let paths = tmp_paths();
         create_at(&paths, "correct").unwrap();
-        assert!(load_at(&paths, "wrong").is_err());
+        match load_at(&paths, "wrong") {
+            Err(VaultError::WrongPassword) => {}
+            Err(other) => panic!("expected WrongPassword, got {:?}", other),
+            Ok(_) => panic!("expected WrongPassword, got Ok"),
+        }
     }
 
     #[test]
@@ -718,34 +929,29 @@ mod tests {
     }
 
     #[test]
+    fn corrupted_kdf_params_rejected() {
+        let paths = tmp_paths();
+        create_at(&paths, "pw").unwrap();
+        let mut blob = paths.read_blob().unwrap();
+        // Set m_kib to 0 (below minimum).
+        blob[1..5].copy_from_slice(&0u32.to_le_bytes());
+        fs::write(paths.vault(), &blob).unwrap();
+        match load_at(&paths, "pw") {
+            Err(VaultError::Corrupted(_)) => {}
+            Err(other) => panic!("expected Corrupted, got {:?}", other),
+            Ok(_) => panic!("expected Corrupted, got Ok"),
+        }
+    }
+
+    #[test]
     fn revision_increments_on_persist() {
         let paths = tmp_paths();
         create_at(&paths, "pw").unwrap();
         let mut s = load_at(&paths, "pw").unwrap();
-        assert_eq!(s.revision(), 1); // initial create writes rev 1
-        s.add(EntryInput {
-            kind: Default::default(),
-            totp_secret: String::new(),
-            title: "A".into(),
-            username: "u".into(),
-            password: "p".into(),
-            url: "".into(),
-            notes: "".into(),
-            tags: vec![],
-        })
-        .unwrap();
+        assert_eq!(s.revision(), 1);
+        s.add(make_input("A")).unwrap();
         assert_eq!(s.revision(), 2);
-        s.add(EntryInput {
-            kind: Default::default(),
-            totp_secret: String::new(),
-            title: "B".into(),
-            username: "u".into(),
-            password: "p".into(),
-            url: "".into(),
-            notes: "".into(),
-            tags: vec![],
-        })
-        .unwrap();
+        s.add(make_input("B")).unwrap();
         assert_eq!(s.revision(), 3);
     }
 
@@ -765,32 +971,31 @@ mod tests {
         let paths = tmp_paths();
         create_at(&paths, "old").unwrap();
         let mut s = load_at(&paths, "old").unwrap();
-        s.add(EntryInput {
-            kind: Default::default(),
-            totp_secret: String::new(),
-            title: "X".into(),
-            username: "u".into(),
-            password: "p".into(),
-            url: "".into(),
-            notes: "".into(),
-            tags: vec![],
-        })
-        .unwrap();
+        s.add(make_input("X")).unwrap();
         drop(s);
         let blob_before = paths.read_blob().unwrap();
         let data_section_before = blob_before[V2_HEADER_LEN..].to_vec();
 
         change_password_at(&paths, "old", "new").unwrap();
         let blob_after = paths.read_blob().unwrap();
-        // Header must have changed (new salt/kek).
         assert_ne!(&blob_before[..V2_HEADER_LEN], &blob_after[..V2_HEADER_LEN]);
-        // Data section must be byte-identical.
         assert_eq!(&blob_after[V2_HEADER_LEN..], data_section_before.as_slice());
 
         assert!(load_at(&paths, "old").is_err());
         let s2 = load_at(&paths, "new").unwrap();
         assert_eq!(s2.entries.len(), 1);
         assert_eq!(s2.entries[0].title, "X");
+    }
+
+    #[test]
+    fn change_password_wrong_old_returns_wrong_password() {
+        let paths = tmp_paths();
+        create_at(&paths, "correct").unwrap();
+        match change_password_at(&paths, "wrong", "new") {
+            Err(VaultError::WrongPassword) => {}
+            Err(other) => panic!("expected WrongPassword, got {:?}", other),
+            Ok(_) => panic!("expected WrongPassword, got Ok"),
+        }
     }
 
     // ── legacy migration ─────────────────────────────────────────────────────
@@ -806,7 +1011,7 @@ mod tests {
         let plaintext = serde_json::to_vec(&file).unwrap();
         let (nonce, ct) = crypto::encrypt(&key, &plaintext);
         key.zeroize();
-        let mut blob = vec![1u8]; // version byte
+        let mut blob = vec![1u8];
         blob.extend_from_slice(&salt);
         blob.extend_from_slice(&nonce);
         blob.extend_from_slice(&ct);
@@ -869,18 +1074,7 @@ mod tests {
         let paths = tmp_paths();
         create_at(&paths, "pw").unwrap();
         let mut s = load_at(&paths, "pw").unwrap();
-        let meta = s
-            .add(EntryInput {
-                kind: Default::default(),
-                totp_secret: String::new(),
-                title: "Old".into(),
-                username: "u".into(),
-                password: "p".into(),
-                url: "".into(),
-                notes: "".into(),
-                tags: vec![],
-            })
-            .unwrap();
+        let meta = s.add(make_input("Old")).unwrap();
         s.update(
             &meta.id,
             EntryInput {
@@ -905,18 +1099,7 @@ mod tests {
         let paths = tmp_paths();
         create_at(&paths, "pw").unwrap();
         let mut s = load_at(&paths, "pw").unwrap();
-        let meta = s
-            .add(EntryInput {
-                kind: Default::default(),
-                totp_secret: String::new(),
-                title: "X".into(),
-                username: "u".into(),
-                password: "p".into(),
-                url: "".into(),
-                notes: "".into(),
-                tags: vec![],
-            })
-            .unwrap();
+        let meta = s.add(make_input("X")).unwrap();
         s.delete(&meta.id).unwrap();
         assert!(load_at(&paths, "pw").unwrap().entries.is_empty());
     }
@@ -962,6 +1145,81 @@ mod tests {
     }
 
     #[test]
+    fn update_keeps_totp_when_empty() {
+        let paths = tmp_paths();
+        create_at(&paths, "pw").unwrap();
+        let mut s = load_at(&paths, "pw").unwrap();
+        let meta = s
+            .add(EntryInput {
+                kind: Default::default(),
+                totp_secret: "JBSWY3DPEHPK3PXP".into(),
+                title: "T".into(),
+                username: "u".into(),
+                password: "p".into(),
+                url: "".into(),
+                notes: "".into(),
+                tags: vec![],
+            })
+            .unwrap();
+        // Update with empty totp_secret — should keep existing.
+        s.update(
+            &meta.id,
+            EntryInput {
+                kind: Default::default(),
+                totp_secret: String::new(),
+                title: "T2".into(),
+                username: "u".into(),
+                password: "".into(),
+                url: "".into(),
+                notes: "".into(),
+                tags: vec![],
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            load_at(&paths, "pw").unwrap().entries[0].totp_secret,
+            "JBSWY3DPEHPK3PXP"
+        );
+    }
+
+    #[test]
+    fn update_clears_totp_with_sentinel() {
+        let paths = tmp_paths();
+        create_at(&paths, "pw").unwrap();
+        let mut s = load_at(&paths, "pw").unwrap();
+        let meta = s
+            .add(EntryInput {
+                kind: Default::default(),
+                totp_secret: "JBSWY3DPEHPK3PXP".into(),
+                title: "T".into(),
+                username: "u".into(),
+                password: "p".into(),
+                url: "".into(),
+                notes: "".into(),
+                tags: vec![],
+            })
+            .unwrap();
+        s.update(
+            &meta.id,
+            EntryInput {
+                kind: Default::default(),
+                totp_secret: "__CLEAR__".into(),
+                title: "T".into(),
+                username: "u".into(),
+                password: "".into(),
+                url: "".into(),
+                notes: "".into(),
+                tags: vec![],
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            load_at(&paths, "pw").unwrap().entries[0].totp_secret,
+            ""
+        );
+    }
+
+    #[test]
     fn tags_roundtrip() {
         let paths = tmp_paths();
         create_at(&paths, "pw").unwrap();
@@ -983,8 +1241,6 @@ mod tests {
 
     #[test]
     fn entry_kind_defaults_to_login() {
-        // JSON without kind/totp_secret fields (legacy vault data) must
-        // deserialize with kind = Login and an empty TOTP secret.
         let json = br#"{"id":"1","title":"T","username":"u","password":"p","url":"","notes":"","tags":[],"created_at":"unix:0","updated_at":"unix:0"}"#;
         let e: crate::entry::Entry = serde_json::from_slice(json).unwrap();
         assert_eq!(e.kind, crate::entry::EntryKind::Login);
@@ -1014,12 +1270,51 @@ mod tests {
     }
 
     #[test]
+    fn totp_otpauth_uri_normalized_on_add() {
+        let paths = tmp_paths();
+        create_at(&paths, "pw").unwrap();
+        let mut s = load_at(&paths, "pw").unwrap();
+        s.add(EntryInput {
+            kind: Default::default(),
+            totp_secret: "otpauth://totp/Acme:alice@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Acme".into(),
+            title: "TOTP URI".into(),
+            username: "u".into(),
+            password: "p".into(),
+            url: "".into(),
+            notes: "".into(),
+            tags: vec![],
+        })
+        .unwrap();
+        drop(s);
+        let s2 = load_at(&paths, "pw").unwrap();
+        assert_eq!(s2.entries[0].totp_secret, "JBSWY3DPEHPK3PXP");
+    }
+
+    #[test]
+    fn add_silent_validates_length() {
+        let paths = tmp_paths();
+        create_at(&paths, "pw").unwrap();
+        let mut s = load_at(&paths, "pw").unwrap();
+        let long_title = "x".repeat(201);
+        assert!(s.add_silent(EntryInput {
+            kind: Default::default(),
+            totp_secret: String::new(),
+            title: long_title,
+            username: "u".into(),
+            password: "p".into(),
+            url: "".into(),
+            notes: "".into(),
+            tags: vec![],
+        }).is_err());
+    }
+
+    #[test]
     fn log_cap_trims_at_500() {
         let paths = tmp_paths();
         create_at(&paths, "pw").unwrap();
         let mut s = load_at(&paths, "pw").unwrap();
         for i in 0..502u32 {
-            s.log_event("test", &format!("event {i}"));
+            s.log_event("test", &format!("event {i}")).unwrap();
         }
         assert_eq!(s.logs().len(), 500);
     }
@@ -1029,22 +1324,10 @@ mod tests {
         let paths = tmp_paths();
         create_at(&paths, "pw").unwrap();
         let mut s = load_at(&paths, "pw").unwrap();
-        s.add(EntryInput {
-            kind: Default::default(),
-            totp_secret: String::new(),
-            title: "A".into(),
-            username: "u".into(),
-            password: "p".into(),
-            url: "".into(),
-            notes: "".into(),
-            tags: vec![],
-        })
-        .unwrap();
+        s.add(make_input("A")).unwrap();
         assert!(paths.bak_path().exists());
-        // .bak should be loadable with the same password.
         let bak_paths = VaultPaths::new(paths.bak_path(), paths.config());
         let bak = load_at(&bak_paths, "pw").unwrap();
-        // The .bak was written before this add, so it has 0 entries.
         assert!(bak.entries.is_empty());
     }
 
@@ -1083,11 +1366,32 @@ mod tests {
         let from = VaultPaths::new(from_dir.join("vault.enc"), from_dir.join("config.json"));
         create_at(&from, "pw").unwrap();
         set_vault_dir_at(&from, to_dir.to_str().unwrap(), false).unwrap();
-        // Now reset: but reset_vault_dir_at moves to the system default, not `from_dir`.
-        // Here we just check the config is cleared.
         from.write_config(&VaultoConfig { vault_dir: None })
             .unwrap();
         let cfg = from.read_config();
         assert!(cfg.vault_dir.is_none());
+    }
+
+    // ── normalize_totp ───────────────────────────────────────────────────────
+
+    #[test]
+    fn normalize_totp_bare_base32() {
+        assert_eq!(normalize_totp("jbswy3dpehpk3pxp"), Some("JBSWY3DPEHPK3PXP".into()));
+    }
+
+    #[test]
+    fn normalize_totp_otpauth_uri() {
+        let uri = "otpauth://totp/Acme:alice?secret=JBSWY3DPEHPK3PXP&issuer=Acme";
+        assert_eq!(normalize_totp(uri), Some("JBSWY3DPEHPK3PXP".into()));
+    }
+
+    #[test]
+    fn normalize_totp_empty() {
+        assert_eq!(normalize_totp(""), Some(String::new()));
+    }
+
+    #[test]
+    fn normalize_totp_invalid() {
+        assert_eq!(normalize_totp("not!base32!!"), None);
     }
 }

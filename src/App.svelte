@@ -159,9 +159,20 @@
     if (!confirm('导出的 CSV 为明文密码文件，请妥善保管并在使用后删除。确认导出？')) return;
     ieSaving = true; ieOp = 'export';
     try {
-      exportResult = await api.exportVault(ieFormat, exportPath.trim());
+      exportResult = await api.exportVault(ieFormat, exportPath.trim(), false);
     } catch (e) {
-      ieError = errMsg(e);
+      // Backend refuses silent overwrite; ask once and retry explicitly.
+      if (errMsg(e) === '__FILE_EXISTS__') {
+        if (confirm('目标文件已存在。确认覆盖？')) {
+          try {
+            exportResult = await api.exportVault(ieFormat, exportPath.trim(), true);
+          } catch (e2) {
+            ieError = errMsg(e2);
+          }
+        }
+      } else {
+        ieError = errMsg(e);
+      }
     } finally {
       ieSaving = false; ieOp = '';
     }
@@ -321,12 +332,23 @@
     }
   }
 
+  let settingsLockedOnly = $state(false); // true = only the storage section is usable
+
   function openSettings() {
+    settingsLockedOnly = false;
     oldPw = ''; newPw = ''; newPw2 = ''; pwError = '';
     dirError = ''; tagError = '';
     ieError = ''; exportResult = null; importResult = null;
     loadVaultDir();
     refreshExportPath();
+    showSettings = true;
+  }
+
+  /** Open the storage-directory-only settings sheet (lock screen entry). */
+  function openStorageSettings() {
+    settingsLockedOnly = true;
+    dirError = '';
+    loadVaultDir();
     showSettings = true;
   }
 
@@ -374,10 +396,23 @@
     if (status === 'Unlocked') loadEntries();
   });
 
-  // Keyboard shortcuts: active only while the vault is unlocked.
+  // Keyboard shortcuts. ESC closes modals in every app state (locked included);
+  // the remaining shortcuts are active only while the vault is unlocked.
   $effect(() => {
-    if (status !== 'Unlocked') return;
     function handleKeydown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        if (showSettings) {
+          e.preventDefault();
+          showSettings = false;
+          return;
+        }
+        if (showAuditLog) {
+          e.preventDefault();
+          showAuditLog = false;
+          return;
+        }
+      }
+      if (status !== 'Unlocked') return;
       const target = e.target as HTMLElement;
       const inEditable = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || (target as HTMLElement).isContentEditable;
       if (e.ctrlKey && (e.key === 'f' || e.key === 'F' || e.key === 'k' || e.key === 'K')) {
@@ -388,13 +423,7 @@
         e.preventDefault();
         openNew();
       } else if (e.key === 'Escape') {
-        if (showSettings) {
-          e.preventDefault();
-          showSettings = false;
-        } else if (showAuditLog) {
-          e.preventDefault();
-          showAuditLog = false;
-        } else if (view === 'editor') {
+        if (view === 'editor') {
           e.preventDefault();
           view = selectedEntry ? 'detail' : null;
         } else if (view === 'detail') {
@@ -482,7 +511,7 @@
       </form>
       {#if error}<p class="error">{error}</p>{/if}
       <p class="auth-footer">
-        <button class="link-btn" onclick={openSettings}>⚙ 存储目录设置</button>
+        <button class="link-btn" onclick={openStorageSettings}>⚙ 存储目录设置</button>
       </p>
     </div>
   </div>
@@ -549,6 +578,7 @@
         <button class="btn-icon-sm" onclick={() => (showSettings = false)} title="关闭">✕</button>
       </div>
 
+      {#if !settingsLockedOnly}
       <!-- Section: Change password -->
       <section class="settings-section">
         <h3 class="section-title">修改主密码</h3>
@@ -573,8 +603,9 @@
           </div>
         </form>
       </section>
+      {/if}
 
-      <!-- Section: Vault directory -->
+      <!-- Section: Vault directory — always shown -->
       <section class="settings-section">
         <h3 class="section-title">数据目录</h3>
         <p class="settings-desc">
@@ -599,6 +630,7 @@
         {#if dirError}<p class="error">{dirError}</p>{/if}
       </section>
 
+      {#if !settingsLockedOnly}
       <!-- Section: Tag management -->
       <section class="settings-section">
         <h3 class="section-title">标签管理</h3>
@@ -691,6 +723,7 @@
 
         {#if ieError}<p class="error">{ieError}</p>{/if}
       </section>
+      {/if}
 
       <div class="settings-footer">
         <button class="btn-secondary" onclick={() => (showSettings = false)}>关闭</button>

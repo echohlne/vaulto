@@ -11,14 +11,21 @@ pub mod io;
 pub mod lifecycle;
 
 // Re-export all commands so lib.rs can use commands::xxx paths unchanged.
-pub use clipboard::{copy_password, copy_username, generate_password};
+// (The invoke_handler references the canonical module paths, so these
+// re-exports exist for API convenience; allow the unused-import lint.)
+#[allow(unused_imports)]
+pub use clipboard::{copy_password, copy_totp_secret, copy_username, generate_password};
+#[allow(unused_imports)]
 pub use entries::{
-    add_entry, delete_entry, delete_tag, get_password, list_entries, rename_tag, update_entry,
+    add_entry, delete_entry, delete_tag, get_password, get_totp_secret, list_entries, rename_tag,
+    update_entry,
 };
+#[allow(unused_imports)]
 pub use io::{
     default_export_path, export_vault, get_vault_location, import_vault, list_audit_logs,
     reset_vault_location, set_vault_location,
 };
+#[allow(unused_imports)]
 pub use lifecycle::{
     change_master_password, create_vault, lock, unlock, unlock_cooldown, vault_status,
 };

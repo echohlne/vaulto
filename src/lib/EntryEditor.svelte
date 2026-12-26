@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { api, type EntryInput, type EntryMeta } from './api';
   import PasswordGenerator from './PasswordGenerator.svelte';
 
@@ -19,28 +20,35 @@
   let notes = $state('');
   let tags = $state<string[]>([]);
   let totpSecret = $state('');
+  let clearTotp = $state(false); // true = send __CLEAR__ sentinel
   let tagDraft = $state('');
   let showPw = $state(false);
   let showGen = $state(false);
   let error = $state('');
   let saving = $state(false);
 
-  // Populate fields when entry prop is set (new entry = null → empty form).
+  // FIX-13: only reset the form when the entry *id* changes, not on every
+  // field update (avoids silent wipeout of unsaved edits during loadEntries).
   $effect(() => {
-    title      = entry?.title       ?? '';
-    username   = entry?.username    ?? '';
-    url        = entry?.url         ?? '';
-    notes      = entry?.notes       ?? '';
-    tags       = [...(entry?.tags   ?? [])];
-    totpSecret = entry?.totp_secret ?? '';
-    password   = '';
+    const id = entry?.id ?? null;  // track only id
+    untrack(() => {
+      title      = entry?.title    ?? '';
+      username   = entry?.username ?? '';
+      url        = entry?.url      ?? '';
+      notes      = entry?.notes    ?? '';
+      tags       = [...(entry?.tags ?? [])];
+      clearTotp  = false;
+      totpSecret = '';
+      password   = '';
+      // Load the TOTP secret separately — it is not part of EntryMeta.
+      if (entry !== null) {
+        api.getTotpSecret(entry.id).then(s => { totpSecret = s; }).catch(() => {});
+      }
+    });
   });
 
-  // The effective password that will be sent: trimmed input, or null = keep existing.
   let pwTrimmed = $derived(password.trim());
-  // For editing: show a warning when the input has whitespace that will be stripped.
   let pwHasSpaces = $derived(entry !== null && password.length > 0 && pwTrimmed !== password);
-  // For editing: input is non-empty but trims to empty → treated as keep-existing.
   let pwEffectivelyEmpty = $derived(entry !== null && password.length > 0 && pwTrimmed === '');
 
   function commitTagDraft() {
@@ -64,6 +72,11 @@
     tags = tags.filter(x => x !== t);
   }
 
+  function handleClearTotp() {
+    clearTotp = true;
+    totpSecret = '';
+  }
+
   async function submit(e: SubmitEvent) {
     e.preventDefault();
     error = '';
@@ -75,17 +88,18 @@
       error = '密码不能为空';
       return;
     }
-    // Warn before overwriting an existing password.
     if (entry && pwTrimmed.length > 0) {
       if (!confirm('确认修改密码？此操作不可撤销。')) return;
     }
+    // R6: empty totp = keep existing; clearTotp sentinel = erase.
+    const totpPayload = clearTotp ? '__CLEAR__' : totpSecret.trim();
     const input: EntryInput = {
       title: title.trim(),
       kind: entry?.kind ?? 'login',
       username: username.trim(),
       password: pwTrimmed,
       url: url.trim(),
-      totp_secret: totpSecret.trim(),
+      totp_secret: totpPayload,
       notes,
       tags,
     };
@@ -156,9 +170,22 @@
 
     <label>
       <span>TOTP 密钥（可选）</span>
-      <input type="text" bind:value={totpSecret}
-        placeholder="Base32 密钥，如 JBSWY3DPEHPK3PXP"
-        autocomplete="off" />
+      <div class="pw-row">
+        <input type="text" bind:value={totpSecret}
+          placeholder={entry ? '留空保持原密钥' : 'Base32 密钥或 otpauth:// URI'}
+          autocomplete="off"
+          disabled={clearTotp}
+        />
+        {#if entry && (totpSecret || clearTotp)}
+          <button type="button" class="btn-icon btn-danger-sm" onclick={handleClearTotp}
+            title="清除 TOTP 密钥">🗑</button>
+        {/if}
+      </div>
+      {#if clearTotp}
+        <p class="pw-hint warn">⚠ 保存后将清除 TOTP 密钥</p>
+      {:else if entry}
+        <p class="pw-hint muted">留空则保持原密钥不变</p>
+      {/if}
     </label>
 
     <label>
@@ -234,6 +261,8 @@
   }
   .btn-icon:hover { background: #e0e7ff; }
   .btn-icon:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+  .btn-danger-sm { color: #dc2626; }
+  .btn-danger-sm:hover { background: #fee2e2; }
   .actions { display: flex; gap: .6rem; }
   .field-tags { display: flex; flex-direction: column; gap: .25rem; font-size: .85rem; }
   .field-label { color: #374151; font-weight: 600; }

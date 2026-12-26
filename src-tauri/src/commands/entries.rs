@@ -14,6 +14,13 @@ pub fn get_password(entry_id: String, state: State<AppState>) -> Result<String, 
     with_session_ref(&state, |s| s.password_of(&entry_id))
 }
 
+/// Return only the TOTP secret for one entry — keeps secret out of the list
+/// data path (R6).
+#[tauri::command]
+pub fn get_totp_secret(entry_id: String, state: State<AppState>) -> Result<String, String> {
+    with_session_ref(&state, |s| s.totp_secret_of(&entry_id))
+}
+
 #[tauri::command]
 pub fn add_entry(entry: EntryInput, state: State<AppState>) -> Result<EntryMeta, String> {
     with_session(&state, |s| s.add(entry))

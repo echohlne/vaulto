@@ -1,13 +1,4 @@
 // src-tauri/src/lib.rs — Tauri application entry point.
-//
-// Vault storage resolves via storage::VaultPaths (dirs::data_dir base):
-//   Windows : %APPDATA%\Vaulto\vault.enc  (e.g. C:\Users\<user>\AppData\Roaming\Vaulto\vault.enc)
-//   macOS   : ~/Library/Application Support/Vaulto/vault.enc
-//   Linux   : ~/.local/share/Vaulto/vault.enc
-// WindowEvent::Focused is part of the Tauri 2 cross-platform API and is
-// supported on Windows, macOS, and Linux (X11/Wayland). Mobile platforms
-// may not emit Focused events; the auto-lock there relies solely on the
-// inactivity timer.
 mod commands;
 mod crypto;
 mod entry;
@@ -39,36 +30,36 @@ pub fn run() {
                     std::thread::sleep(Duration::from_secs(15));
                     let state = handle.state::<AppState>();
 
-                    let should_lock = {
-                        let inner = commands::lock_inner(&state);
+                    // R9: check + clear in a single lock acquisition to
+                    // eliminate TOCTOU between the two operations.
+                    let had_session = {
+                        let mut inner = commands::lock_inner(&state);
 
-                        // Inactivity check
                         let idle = inner.last_active.elapsed() > Duration::from_secs(300);
-
-                        // Unfocus check
                         let unfocus = inner
                             .unfocused_since
                             .map(|t| t.elapsed() > UNFOCUS_LOCK_AFTER)
                             .unwrap_or(false);
 
-                        idle || unfocus
-                    };
-
-                    if should_lock {
-                        // Take the lock only to flip the session off.
-                        let had_session = {
-                            let mut inner = commands::lock_inner(&state);
-                            let had = inner.session.is_some();
+                        if (idle || unfocus) && inner.session.is_some() {
+                            // Best-effort audit log; persist failure is
+                            // non-fatal for auto-lock.
                             if let Some(ref mut session) = inner.session {
-                                session.log_event(entry::audit::AUTO_LOCKED, "自动锁定");
+                                let _ = session.log_event(
+                                    entry::audit::AUTO_LOCKED,
+                                    "自动锁定",
+                                );
                             }
                             inner.session = None;
-                            had
-                        };
-                        if had_session {
-                            commands::clear_clipboard_guard(&state);
-                            events::emit(&handle, events::VAULT_AUTO_LOCKED);
+                            true
+                        } else {
+                            false
                         }
+                    };
+
+                    if had_session {
+                        commands::clear_clipboard_guard(&state);
+                        events::emit(&handle, events::VAULT_AUTO_LOCKED);
                     }
                 }
             });
@@ -95,6 +86,7 @@ pub fn run() {
             commands::lifecycle::change_master_password,
             commands::entries::list_entries,
             commands::entries::get_password,
+            commands::entries::get_totp_secret,
             commands::entries::add_entry,
             commands::entries::update_entry,
             commands::entries::delete_entry,
@@ -103,6 +95,7 @@ pub fn run() {
             commands::clipboard::generate_password,
             commands::clipboard::copy_password,
             commands::clipboard::copy_username,
+            commands::clipboard::copy_totp_secret,
             commands::io::list_audit_logs,
             commands::io::get_vault_location,
             commands::io::set_vault_location,

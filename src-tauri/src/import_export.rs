@@ -7,12 +7,14 @@
 /// No external CSV crate — the parser handles quoted fields (embedded commas,
 /// newlines, `""` escaping) and both CRLF and LF line endings.
 use crate::entry::Entry;
+use crate::vault::normalize_totp;
 use serde::{Deserialize, Serialize};
 
 // ── Public types ────────────────────────────────────────────────────────────
 
 /// A single row extracted from an import file, format-agnostic.
-#[derive(Debug, Clone)]
+/// Manual redacted Debug — rows carry passwords and TOTP secrets.
+#[derive(Clone)]
 pub struct ImportRow {
     pub title: String,
     pub username: String,
@@ -21,6 +23,22 @@ pub struct ImportRow {
     pub notes: String,
     pub tags: Vec<String>,
     pub totp_secret: String,
+}
+
+impl std::fmt::Debug for ImportRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImportRow")
+            .field("title", &self.title)
+            .field("username", &self.username)
+            .field("password", &"[redacted]")
+            .field("url", &self.url)
+            .field("tags", &self.tags)
+            .field(
+                "totp_secret",
+                &if self.totp_secret.is_empty() { "[none]" } else { "[redacted]" },
+            )
+            .finish()
+    }
 }
 
 /// Summary returned to the frontend after an import.
@@ -34,12 +52,27 @@ pub struct ImportResult {
 // ── CSV primitives ──────────────────────────────────────────────────────────
 
 /// Quote and escape a field value if it contains commas, quotes or newlines.
+/// Fields beginning with `=`, `+`, `-`, `@`, tab or CR are prefixed with `'`
+/// so spreadsheet apps never interpret them as formulas (CSV injection).
 fn csv_field(s: &str) -> String {
-    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
-        format!("\"{}\"", s.replace('"', "\"\""))
+    let guarded = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{}", s)
     } else {
         s.to_string()
+    };
+    if guarded.contains(',') || guarded.contains('"') || guarded.contains('\n') || guarded.contains('\r') {
+        format!("\"{}\"", guarded.replace('"', "\"\""))
+    } else {
+        guarded
     }
+}
+
+/// Prepend a UTF-8 BOM so Excel opens exported CSVs with correct encoding.
+pub fn with_bom(content: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(content.len() + 3);
+    out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    out.extend_from_slice(content.as_bytes());
+    out
 }
 
 /// RFC-4180-ish CSV parser.
@@ -150,6 +183,19 @@ pub fn parse_bitwarden(content: &str) -> Vec<Result<ImportRow, String>> {
             results.push(Err(format!("行 {}：标题为空，跳过", n + 2)));
             continue;
         }
+        // R8: normalize TOTP — parse otpauth:// URIs, canonicalize base32.
+        let totp_raw = get(&row, idx_totp);
+        let (totp_secret, totp_warn) = match normalize_totp(&totp_raw) {
+            Some(s) => (s, false),
+            None => (String::new(), true),
+        };
+        if totp_warn {
+            // Imported with empty TOTP — surface why so the user can fix it.
+            results.push(Err(format!(
+                "行 {}：TOTP 密钥无法识别（既非 otpauth URI 也非 Base32），已忽略该密钥",
+                n + 2
+            )));
+        }
         results.push(Ok(ImportRow {
             title,
             username: get(&row, idx_user),
@@ -157,7 +203,7 @@ pub fn parse_bitwarden(content: &str) -> Vec<Result<ImportRow, String>> {
             url: get(&row, idx_uri),
             notes: get(&row, idx_notes),
             tags: vec![],
-            totp_secret: get(&row, idx_totp),
+            totp_secret,
         }));
     }
     results
@@ -227,6 +273,18 @@ pub fn parse_onepassword(content: &str) -> Vec<Result<ImportRow, String>> {
                 .filter(|s| !s.is_empty() && seen.insert(s.clone()))
                 .collect()
         };
+        // R8: normalize TOTP — 1Password stores full otpauth:// URIs here.
+        let totp_raw = get(&row, idx_otp);
+        let (totp_secret, totp_warn) = match normalize_totp(&totp_raw) {
+            Some(s) => (s, false),
+            None => (String::new(), true),
+        };
+        if totp_warn && !totp_raw.is_empty() {
+            results.push(Err(format!(
+                "行 {}：OTPAuth 内容无法解析出密钥，已忽略该密钥",
+                n + 2
+            )));
+        }
         results.push(Ok(ImportRow {
             title,
             username: get(&row, idx_user),
@@ -234,7 +292,7 @@ pub fn parse_onepassword(content: &str) -> Vec<Result<ImportRow, String>> {
             url: get(&row, idx_url),
             notes: get(&row, idx_notes),
             tags,
-            totp_secret: get(&row, idx_otp),
+            totp_secret,
         }));
     }
     results
@@ -325,6 +383,22 @@ mod tests {
     }
 
     #[test]
+    fn bitwarden_import_parses_otpauth_uri() {
+        let csv = "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n,,login,Acme,.,,0,https://acme.com,u,p,otpauth://totp/Acme:u?secret=JBSWY3DPEHPK3PXP&issuer=Acme\n";
+        let rows = parse_bitwarden(csv);
+        let row = rows[0].as_ref().unwrap();
+        assert_eq!(row.totp_secret, "JBSWY3DPEHPK3PXP");
+    }
+
+    #[test]
+    fn bitwarden_import_lowercases_spaces_normalized() {
+        let csv = "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n,,login,Acme,.,,0,,u,p,jbsw y3dp-ehpk3pxp\n";
+        let rows = parse_bitwarden(csv);
+        let row = rows[0].as_ref().unwrap();
+        assert_eq!(row.totp_secret, "JBSWY3DPEHPK3PXP");
+    }
+
+    #[test]
     fn onepassword_roundtrip_totp() {
         let mut e = entry("GitHub", "u", "pw");
         e.totp_secret = "JBSWY3DPEHPK3PXP".into();
@@ -332,6 +406,49 @@ mod tests {
         let rows = parse_onepassword(&csv);
         let row = rows[0].as_ref().unwrap();
         assert_eq!(row.totp_secret, "JBSWY3DPEHPK3PXP");
+    }
+
+    #[test]
+    fn onepassword_import_parses_otpauth_uri() {
+        let csv = "Title,Username,Password,URL,Notes,Tags,OTPAuth\nAcme,u,p,,,work,otpauth://totp/Acme:u?secret=JBSWY3DPEHPK3PXP\n";
+        let rows = parse_onepassword(csv);
+        let row = rows[0].as_ref().unwrap();
+        assert_eq!(row.totp_secret, "JBSWY3DPEHPK3PXP");
+    }
+
+    #[test]
+    fn export_formula_injection_guarded() {
+        let mut e = entry("=SUM(A1:A2)", "u", "@cmd");
+        e.notes = "+note".into();
+        let csv = export_bitwarden(&[e]);
+        // Every field starting with a formula character is apostrophe-prefixed.
+        assert!(csv.contains("'=SUM(A1:A2)"));
+        assert!(csv.contains("'@cmd"));
+        assert!(csv.contains("'+note"));
+    }
+
+    #[test]
+    fn bom_prepended_on_export_bytes() {
+        let bytes = with_bom("a,b\n");
+        assert_eq!(&bytes[..3], &[0xEF, 0xBB, 0xBF]);
+        assert_eq!(&bytes[3..], b"a,b\n");
+    }
+
+    #[test]
+    fn importrow_debug_redacts_password() {
+        let row = ImportRow {
+            title: "T".into(),
+            username: "u".into(),
+            password: "supersecret".into(),
+            url: String::new(),
+            notes: String::new(),
+            tags: vec![],
+            totp_secret: "JBSWY3DPEHPK3PXP".into(),
+        };
+        let dbg = format!("{row:?}");
+        assert!(!dbg.contains("supersecret"));
+        assert!(!dbg.contains("JBSWY3DPEHPK3PXP"));
+        assert!(dbg.contains("[redacted]"));
     }
 
     #[test]

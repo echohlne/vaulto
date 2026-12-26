@@ -13,10 +13,11 @@
     onClose: () => void;
   } = $props();
 
-  type CopyKey = 'password' | 'username';
+  type CopyKey = 'password' | 'username' | 'totp';
   let copyState = $state<Record<CopyKey, 'idle' | 'copying' | 'copied' | 'error'>>({
     password: 'idle',
     username: 'idle',
+    totp: 'idle',
   });
 
   let copyTimers: Partial<Record<CopyKey, ReturnType<typeof setTimeout>>> = {};
@@ -46,6 +47,17 @@
       setCopy('username', 'copied');
     } catch {
       setCopy('username', 'error');
+    }
+  }
+
+  async function copyTotp() {
+    if (copyState.totp !== 'idle') return;
+    copyState.totp = 'copying';
+    try {
+      await api.copyTotpSecret(entry.id);
+      setCopy('totp', 'copied');
+    } catch {
+      setCopy('totp', 'error');
     }
   }
 
@@ -79,16 +91,21 @@
         revealCountdown -= 1;
         if (revealCountdown <= 0) hidePassword();
       }, 1000);
-    } catch { /* vault locked mid-session, silently ignore */ }
+    } catch { /* vault locked mid-session */ }
     finally { revealing = false; }
   }
 
   // Hide when the entry changes (user navigates to another entry).
   $effect(() => { entry.id; hidePassword(); });
 
-  // Clean up timer on component destroy so plaintext is never left in memory.
+  // Clean up ALL timers on component destroy (R7 / review R-FE14).
   $effect(() => {
-    return () => hidePassword();
+    return () => {
+      hidePassword();
+      for (const t of Object.values(copyTimers)) {
+        if (t) clearTimeout(t);
+      }
+    };
   });
 </script>
 
@@ -176,13 +193,24 @@
       </div>
     {/if}
 
-    {#if entry.totp_secret}
+    {#if entry.has_totp}
       <div class="field">
         <dt>TOTP</dt>
         <dd>
-          <span class="totp-hint">需配合 Authenticator 应用使用</span>
-          <button class="btn-copy-totp" onclick={() => navigator.clipboard.writeText(entry.totp_secret)}
-            title="复制 TOTP 密钥">复制密钥</button>
+          <!-- R7: hint clarified; copy goes through guarded backend command -->
+          <span class="totp-hint">TOTP 密钥已存储，可复制至 Authenticator 应用</span>
+          <button
+            class={[
+              'btn-copy-totp',
+              copyState.totp === 'copied' && 'copied',
+              copyState.totp === 'error' && 'errored',
+            ].filter(Boolean).join(' ')}
+            disabled={copyState.totp !== 'idle'}
+            onclick={copyTotp}
+            title="复制 TOTP 密钥（30 秒后自动清除剪贴板）"
+          >
+            {copyState.totp === 'copying' ? '复制中…' : copyState.totp === 'copied' ? '已复制 ✓' : copyState.totp === 'error' ? '失败' : '复制密钥'}
+          </button>
         </dd>
       </div>
     {/if}
@@ -296,10 +324,13 @@
   .btn-copy-totp {
     padding: .3rem .75rem; border: 1px solid #cbd5e1;
     border-radius: 6px; cursor: pointer; font-size: .82rem;
-    background: #f8f9fa; transition: background .1s, border-color .1s;
+    background: #f8f9fa; transition: background .1s, border-color .1s, color .1s;
   }
   .btn-copy-totp:hover { background: #e0e7ff; border-color: #2563eb; color: #2563eb; }
   .btn-copy-totp:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+  .btn-copy-totp:disabled { cursor: not-allowed; opacity: .6; }
+  .btn-copy-totp.copied { background: #dcfce7; border-color: #16a34a; color: #16a34a; }
+  .btn-copy-totp.errored { background: #fee2e2; border-color: #dc2626; color: #dc2626; }
   a { color: #2563eb; text-decoration: none; word-break: break-all; }
   a:hover { text-decoration: underline; }
   .meta { font-size: .75rem; color: #9ca3af; margin: 0; }

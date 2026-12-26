@@ -1,10 +1,10 @@
 // commands/lifecycle.rs — vault lifecycle commands.
 use crate::entry::audit;
+use crate::vault::VaultError;
 use tauri::State;
 
 use super::{
-    lock_inner, remaining_cooldown, touch, unlock_backoff, with_session, AppState,
-    MAX_FAILED_UNLOCKS,
+    lock_inner, remaining_cooldown, touch, unlock_backoff, AppState, MAX_FAILED_UNLOCKS,
 };
 use crate::events;
 
@@ -27,10 +27,10 @@ pub fn create_vault(master_password: String, _state: State<AppState>) -> Result<
     crate::vault::create(&master_password)
 }
 
-#[tauri::command]
-pub fn unlock(
+#[tauri::command(async)]
+pub async fn unlock(
     master_password: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     {
@@ -39,9 +39,20 @@ pub fn unlock(
             return Err(format!("尝试次数过多，请 {wait} 秒后再试"));
         }
     }
-    match crate::vault::load(&master_password) {
+    // Argon2 is CPU-bound; run it on a blocking thread so the UI stays
+    // responsive. load_typed returns a typed VaultError for throttle logic.
+    let mp = master_password.clone();
+    let session_result = tauri::async_runtime::spawn_blocking(move || {
+        crate::vault::load_typed(&mp)
+    })
+    .await
+    .map_err(|e| format!("内部错误：{e}"))?;
+
+    match session_result {
         Ok(mut session) => {
-            session.log_event(audit::UNLOCKED, "解锁密码库");
+            session
+                .log_event(audit::UNLOCKED, "解锁密码库")
+                .map_err(|e| format!("解锁成功但持久化失败：{e}"))?;
             let mut inner = lock_inner(&state);
             inner.failed_unlocks = 0;
             inner.unlock_locked_until = None;
@@ -50,26 +61,22 @@ pub fn unlock(
             events::emit(&app, events::VAULT_UNLOCKED);
             Ok(())
         }
-        Err(e) => {
-            let is_auth_failure = !e.contains("os error")
-                && !e.contains("corrupted")
-                && !e.contains("too short")
-                && !e.contains("parse error")
-                && !e.contains("No such file");
-            if !is_auth_failure {
-                return Err(format!("无法读取密码库文件：{e}"));
-            }
+        Err(VaultError::WrongPassword) => {
             let mut inner = lock_inner(&state);
             inner.failed_unlocks += 1;
             if let Some(wait) = unlock_backoff(inner.failed_unlocks) {
-                inner.unlock_locked_until = Some(std::time::Instant::now() + wait);
+                inner.unlock_locked_until =
+                    Some(std::time::Instant::now() + wait);
                 return Err(format!(
                     "主密码错误，且失败次数过多，请 {} 秒后再试",
                     wait.as_secs()
                 ));
             }
-            let remaining = MAX_FAILED_UNLOCKS - inner.failed_unlocks;
+            let remaining = MAX_FAILED_UNLOCKS.saturating_sub(inner.failed_unlocks);
             Err(format!("主密码错误（剩余尝试次数：{remaining}）"))
+        }
+        Err(e @ VaultError::Io(_) | e @ VaultError::Corrupted(_) | e @ VaultError::Parse(_)) => {
+            Err(format!("无法读取密码库文件：{e}"))
         }
     }
 }
@@ -84,7 +91,7 @@ pub fn lock(state: State<AppState>, app: tauri::AppHandle) -> Result<(), String>
     {
         let mut inner = lock_inner(&state);
         if let Some(ref mut session) = inner.session {
-            session.log_event(audit::LOCKED, "手动锁定");
+            let _ = session.log_event(audit::LOCKED, "手动锁定");
         }
         inner.session = None;
     }
@@ -93,22 +100,59 @@ pub fn lock(state: State<AppState>, app: tauri::AppHandle) -> Result<(), String>
     Ok(())
 }
 
-#[tauri::command]
-pub fn change_master_password(
+#[tauri::command(async)]
+pub async fn change_master_password(
     old_password: String,
     new_password: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
 ) -> Result<(), String> {
+    // R3: require the vault to be unlocked (guards against rate-bypass).
+    {
+        let inner = lock_inner(&state);
+        if inner.session.is_none() {
+            return Err("请先解锁密码库再修改主密码".into());
+        }
+    }
     touch(&state);
-    if new_password.len() < 8 {
+    // R3: use char count, not byte count.
+    if new_password.chars().count() < 8 {
         return Err("新密码至少 8 位".into());
     }
-    crate::vault::change_password(&old_password, &new_password)?;
-    // With envelope encryption, change_password rewrites only the header;
-    // the active session's DEK is still valid, but we reload for correctness.
-    let mut new_session =
-        crate::vault::load(&new_password).map_err(|e| format!("密码已更改但重新加载失败：{e}"))?;
-    new_session.log_event(audit::MASTER_PASSWORD_CHANGED, "修改主密码");
-    lock_inner(&state).session = Some(new_session);
-    Ok(())
+    // Run Argon2 (old-password verification + new wrap) on a blocking thread.
+    let old = old_password.clone();
+    let new = new_password.clone();
+    let header_result = tauri::async_runtime::spawn_blocking(move || {
+        crate::vault::change_password_typed(&old, &new)
+    })
+    .await
+    .map_err(|e| format!("内部错误：{e}"))?;
+
+    match header_result {
+        Ok(new_header) => {
+            // R3: swap header + persist in one locked region — no reload needed.
+            let mut inner = lock_inner(&state);
+            if let Some(ref mut session) = inner.session {
+                session.set_header(new_header);
+                session
+                    .log_event(audit::MASTER_PASSWORD_CHANGED, "修改主密码")
+                    .map_err(|e| format!("密码已更改但持久化失败：{e}"))?;
+            }
+            Ok(())
+        }
+        Err(VaultError::WrongPassword) => {
+            // R3: count failed old-password attempts in the same throttle counter.
+            let mut inner = lock_inner(&state);
+            inner.failed_unlocks += 1;
+            if let Some(wait) = unlock_backoff(inner.failed_unlocks) {
+                inner.unlock_locked_until =
+                    Some(std::time::Instant::now() + wait);
+                return Err(format!(
+                    "当前密码错误，且失败次数过多，请 {} 秒后再试",
+                    wait.as_secs()
+                ));
+            }
+            Err("当前密码不正确".into())
+        }
+        Err(e) => Err(format!("修改主密码失败：{e}")),
+    }
 }
