@@ -74,12 +74,24 @@ export const api = {
     invoke("rename_tag", { old, new: newTag }),
   deleteTag: (tag: string): Promise<void> =>
     invoke("delete_tag", { tag }),
+  defaultExportPath: (format: string): Promise<string> =>
+    invoke("default_export_path", { format }),
+  exportVault: (format: string, path: string): Promise<number> =>
+    invoke("export_vault", { format, path }),
+  importVault: (format: string, path: string): Promise<ImportResult> =>
+    invoke("import_vault", { format, path }),
 };
 
 export interface AuditLog {
   ts: string;
   action: string;
   detail: string;
+}
+
+export interface ImportResult {
+  imported: number;
+  skipped: number;
+  errors: string[];
 }
 
 export interface GenerateOptions {

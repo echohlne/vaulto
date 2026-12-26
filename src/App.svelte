@@ -1,6 +1,6 @@
 <script lang="ts">
   import { listen } from '@tauri-apps/api/event';
-  import { api, type EntryMeta } from './lib/api';
+  import { api, type EntryMeta, type ImportResult } from './lib/api';
   import EntryList from './lib/EntryList.svelte';
   import EntryDetail from './lib/EntryDetail.svelte';
   import EntryEditor from './lib/EntryEditor.svelte';
@@ -127,6 +127,51 @@
       tagError = errMsg(e);
     } finally {
       tagSaving = false;
+    }
+  }
+
+  // ---- Import / Export -------------------------------------------------------
+  let ieFormat = $state('bitwarden');
+  let exportPath = $state('');
+  let importPath = $state('');
+  let ieSaving = $state(false);
+  let ieOp = $state<'export' | 'import' | ''>('');
+  let exportResult = $state<number | null>(null);
+  let importResult = $state<ImportResult | null>(null);
+  let ieError = $state('');
+
+  async function refreshExportPath() {
+    try {
+      exportPath = await api.defaultExportPath(ieFormat);
+    } catch { /* non-fatal */ }
+  }
+
+  async function doExport() {
+    ieError = ''; exportResult = null;
+    if (!exportPath.trim()) { ieError = '请填写导出文件路径'; return; }
+    if (!confirm('导出的 CSV 为明文密码文件，请妥善保管并在使用后删除。确认导出？')) return;
+    ieSaving = true; ieOp = 'export';
+    try {
+      exportResult = await api.exportVault(ieFormat, exportPath.trim());
+    } catch (e) {
+      ieError = errMsg(e);
+    } finally {
+      ieSaving = false; ieOp = '';
+    }
+  }
+
+  async function doImport() {
+    ieError = ''; importResult = null;
+    if (!importPath.trim()) { ieError = '请填写导入文件路径'; return; }
+    if (!confirm('导入的条目将追加到当前密码库，不会删除已有数据。确认导入？')) return;
+    ieSaving = true; ieOp = 'import';
+    try {
+      importResult = await api.importVault(ieFormat, importPath.trim());
+      await loadEntries();
+    } catch (e) {
+      ieError = errMsg(e);
+    } finally {
+      ieSaving = false; ieOp = '';
     }
   }
 
@@ -281,7 +326,9 @@
   function openSettings() {
     oldPw = ''; newPw = ''; newPw2 = ''; pwError = '';
     dirError = ''; tagError = '';
+    ieError = ''; exportResult = null; importResult = null;
     loadVaultDir();
+    refreshExportPath();
     showSettings = true;
   }
 
@@ -583,6 +630,61 @@
         {#if tagError}<p class="error">{tagError}</p>{/if}
       </section>
 
+      <!-- Section: Import / Export -->
+      <section class="settings-section">
+        <h3 class="section-title">导入 / 导出</h3>
+        <p class="settings-hint">支持 Bitwarden CSV 和 1Password CSV 格式。导出为明文，请妥善保管。</p>
+
+        <div class="ie-format-row">
+          <span class="ie-label">格式</span>
+          <select class="tag-select" bind:value={ieFormat} onchange={refreshExportPath} disabled={ieSaving}>
+            <option value="bitwarden">Bitwarden CSV</option>
+            <option value="onepassword">1Password CSV</option>
+          </select>
+        </div>
+
+        <div class="ie-group">
+          <p class="ie-group-title">导出</p>
+          <div class="dir-row">
+            <input type="text" class="dir-input" bind:value={exportPath}
+              placeholder="导出文件完整路径，如 C:\Users\you\Desktop\export.csv"
+              disabled={ieSaving} />
+            <button class="btn-sm-primary" onclick={doExport}
+              disabled={ieSaving || !exportPath.trim()}>
+              {ieSaving && ieOp === 'export' ? '导出中…' : '导出'}
+            </button>
+          </div>
+          {#if exportResult !== null}
+            <p class="ie-ok">✓ 已导出 {exportResult} 条条目</p>
+          {/if}
+        </div>
+
+        <div class="ie-group">
+          <p class="ie-group-title">导入</p>
+          <div class="dir-row">
+            <input type="text" class="dir-input" bind:value={importPath}
+              placeholder="CSV 文件完整路径"
+              disabled={ieSaving} />
+            <button class="btn-sm-secondary" onclick={doImport}
+              disabled={ieSaving || !importPath.trim()}>
+              {ieSaving && ieOp === 'import' ? '导入中…' : '导入'}
+            </button>
+          </div>
+          {#if importResult !== null}
+            <p class="ie-ok">✓ 已导入 {importResult.imported} 条
+              {#if importResult.skipped > 0}，跳过 {importResult.skipped} 条{/if}
+            </p>
+            {#if importResult.errors.length > 0}
+              <ul class="ie-errors">
+                {#each importResult.errors as err}<li>{err}</li>{/each}
+              </ul>
+            {/if}
+          {/if}
+        </div>
+
+        {#if ieError}<p class="error">{ieError}</p>{/if}
+      </section>
+
       <div class="settings-footer">
         <button class="btn-secondary" onclick={() => (showSettings = false)}>关闭</button>
       </div>
@@ -833,6 +935,15 @@
   }
   .tag-input-sm:focus { border-color: #2563eb; }
   .settings-footer { display: flex; justify-content: flex-end; }
+  .ie-format-row { display: flex; align-items: center; gap: .6rem; }
+  .ie-label { font-size: .82rem; font-weight: 600; color: #374151; white-space: nowrap; }
+  .ie-group { display: flex; flex-direction: column; gap: .4rem; }
+  .ie-group-title { margin: 0; font-size: .78rem; font-weight: 600; color: #64748b; }
+  .ie-ok { margin: 0; font-size: .8rem; color: #16a34a; }
+  .ie-errors {
+    margin: .2rem 0 0 0; padding-left: 1.2rem; list-style: disc;
+    font-size: .75rem; color: #b45309; max-height: 6rem; overflow-y: auto;
+  }
   .modal-card form { display: flex; flex-direction: column; gap: .8rem; }
   .modal-card label { display: flex; flex-direction: column; gap: .25rem; font-size: .85rem; }
   .modal-card label > span { color: #374151; font-weight: 600; }

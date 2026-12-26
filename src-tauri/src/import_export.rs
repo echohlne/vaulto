@@ -1,0 +1,307 @@
+/// Import / export logic for Vaulto.
+///
+/// Supported formats:
+///   - Bitwarden CSV  (folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp)
+///   - 1Password CSV  (Title,Username,Password,URL,Notes,Tags)
+///
+/// No external CSV crate — the parser handles quoted fields (embedded commas,
+/// newlines, `""` escaping) and both CRLF and LF line endings.
+
+use crate::entry::Entry;
+use serde::{Deserialize, Serialize};
+
+// ── Public types ────────────────────────────────────────────────────────────
+
+/// A single row extracted from an import file, format-agnostic.
+#[derive(Debug, Clone)]
+pub struct ImportRow {
+    pub title: String,
+    pub username: String,
+    pub password: String,
+    pub url: String,
+    pub notes: String,
+    pub tags: Vec<String>,
+}
+
+/// Summary returned to the frontend after an import.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ImportResult {
+    pub imported: u32,
+    pub skipped: u32,
+    pub errors: Vec<String>,
+}
+
+// ── CSV primitives ──────────────────────────────────────────────────────────
+
+/// Quote and escape a field value if it contains commas, quotes or newlines.
+fn csv_field(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+/// RFC-4180-ish CSV parser.
+/// Handles quoted fields with embedded commas / newlines / `""` escaped quotes,
+/// CRLF and LF line endings, and an optional UTF-8 BOM.
+pub fn parse_csv(content: &str) -> Vec<Vec<String>> {
+    let content = content.strip_prefix('\u{FEFF}').unwrap_or(content);
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let bytes = content.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_quotes {
+            if b == b'"' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+                    field.push('"');
+                    i += 2;
+                    continue;
+                }
+                in_quotes = false;
+            } else {
+                field.push(b as char);
+            }
+        } else {
+            match b {
+                b'"' => in_quotes = true,
+                b',' => row.push(std::mem::take(&mut field)),
+                b'\r' => { /* CR skipped; \n follows for CRLF */ }
+                b'\n' => {
+                    row.push(std::mem::take(&mut field));
+                    rows.push(std::mem::take(&mut row));
+                }
+                _ => field.push(b as char),
+            }
+        }
+        i += 1;
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        rows.push(row);
+    }
+    rows
+}
+
+// ── Bitwarden CSV ───────────────────────────────────────────────────────────
+// folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp
+
+pub fn export_bitwarden(entries: &[Entry]) -> String {
+    let mut out = String::from(
+        "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n",
+    );
+    for e in entries {
+        out.push_str(&format!(
+            ",0,login,{},{},{},0,{},{},{},\n",
+            csv_field(&e.title),
+            csv_field(&e.notes),
+            csv_field(""),
+            csv_field(&e.url),
+            csv_field(&e.username),
+            csv_field(&e.password),
+        ));
+    }
+    out
+}
+
+pub fn parse_bitwarden(content: &str) -> Vec<Result<ImportRow, String>> {
+    let rows = parse_csv(content);
+    let mut iter = rows.into_iter();
+    let header = match iter.next() {
+        Some(h) => h,
+        None => return vec![Err("文件为空".into())],
+    };
+    let col = |name: &str| header.iter().position(|h| h.trim().eq_ignore_ascii_case(name));
+    let idx_name  = col("name");
+    let idx_notes = col("notes");
+    let idx_uri   = col("login_uri");
+    let idx_user  = col("login_username");
+    let idx_pass  = col("login_password");
+    let idx_type  = col("type");
+    let get = |row: &[String], idx: Option<usize>| -> String {
+        idx.and_then(|i| row.get(i)).map(|s| s.trim().to_string()).unwrap_or_default()
+    };
+    let mut results = Vec::new();
+    for (n, row) in iter.enumerate() {
+        if row.iter().all(|f| f.trim().is_empty()) { continue; }
+        let entry_type = get(&row, idx_type);
+        if !entry_type.is_empty() && !entry_type.eq_ignore_ascii_case("login") {
+            results.push(Err(format!("行 {}：跳过非 login 类型（{}）", n + 2, entry_type)));
+            continue;
+        }
+        let title = get(&row, idx_name);
+        if title.is_empty() {
+            results.push(Err(format!("行 {}：标题为空，跳过", n + 2)));
+            continue;
+        }
+        results.push(Ok(ImportRow {
+            title,
+            username: get(&row, idx_user),
+            password: get(&row, idx_pass),
+            url:      get(&row, idx_uri),
+            notes:    get(&row, idx_notes),
+            tags: vec![],
+        }));
+    }
+    results
+}
+
+// ── 1Password CSV ───────────────────────────────────────────────────────────
+// Title,Username,Password,URL,Notes,Tags   (Tags are semicolon-separated)
+
+pub fn export_onepassword(entries: &[Entry]) -> String {
+    let mut out = String::from("Title,Username,Password,URL,Notes,Tags\n");
+    for e in entries {
+        let tags = e.tags.join(";");
+        out.push_str(&format!(
+            "{},{},{},{},{},{}\n",
+            csv_field(&e.title),
+            csv_field(&e.username),
+            csv_field(&e.password),
+            csv_field(&e.url),
+            csv_field(&e.notes),
+            csv_field(&tags),
+        ));
+    }
+    out
+}
+
+pub fn parse_onepassword(content: &str) -> Vec<Result<ImportRow, String>> {
+    let rows = parse_csv(content);
+    let mut iter = rows.into_iter();
+    let header = match iter.next() {
+        Some(h) => h,
+        None => return vec![Err("文件为空".into())],
+    };
+    let col = |name: &str| header.iter().position(|h| h.trim().eq_ignore_ascii_case(name));
+    let idx_title = col("title");
+    let idx_user  = col("username");
+    let idx_pass  = col("password");
+    let idx_url   = col("url");
+    let idx_notes = col("notes");
+    let idx_tags  = col("tags");
+    let get = |row: &[String], idx: Option<usize>| -> String {
+        idx.and_then(|i| row.get(i)).map(|s| s.trim().to_string()).unwrap_or_default()
+    };
+    let mut results = Vec::new();
+    for (n, row) in iter.enumerate() {
+        if row.iter().all(|f| f.trim().is_empty()) { continue; }
+        let title = get(&row, idx_title);
+        if title.is_empty() {
+            results.push(Err(format!("行 {}：标题为空，跳过", n + 2)));
+            continue;
+        }
+        let tags_raw = get(&row, idx_tags);
+        let tags: Vec<String> = tags_raw
+            .split(';')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        results.push(Ok(ImportRow {
+            title,
+            username: get(&row, idx_user),
+            password: get(&row, idx_pass),
+            url:      get(&row, idx_url),
+            notes:    get(&row, idx_notes),
+            tags,
+        }));
+    }
+    results
+}
+
+// ── Tests ───────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(title: &str, username: &str, password: &str) -> Entry {
+        Entry {
+            id: "1".into(), title: title.into(), username: username.into(),
+            password: password.into(), url: "https://example.com".into(),
+            notes: "note".into(), tags: vec![],
+            created_at: "unix:0".into(), updated_at: "unix:0".into(),
+        }
+    }
+
+    #[test]
+    fn csv_parse_crlf() {
+        let rows = parse_csv("a,b\r\n1,2\r\n");
+        assert_eq!(rows, vec![vec!["a", "b"], vec!["1", "2"]]);
+    }
+
+    #[test]
+    fn csv_parse_quoted_newline_and_comma() {
+        let rows = parse_csv("title,notes\nT,\"a,b\nline2\"\n");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1][1], "a,b\nline2");
+    }
+
+    #[test]
+    fn csv_parse_bom_stripped() {
+        let rows = parse_csv("\u{FEFF}a,b\n");
+        assert_eq!(rows[0][0], "a");
+    }
+
+    #[test]
+    fn bitwarden_roundtrip_simple() {
+        let csv = export_bitwarden(&[entry("GitHub", "user@example.com", "secret123")]);
+        let rows = parse_bitwarden(&csv);
+        assert_eq!(rows.len(), 1);
+        let row = rows[0].as_ref().unwrap();
+        assert_eq!(row.title, "GitHub");
+        assert_eq!(row.username, "user@example.com");
+        assert_eq!(row.password, "secret123");
+        assert_eq!(row.url, "https://example.com");
+        assert_eq!(row.notes, "note");
+    }
+
+    #[test]
+    fn bitwarden_roundtrip_special_chars() {
+        let csv = export_bitwarden(&[entry("My, \"Big\" Title", "user", "pa$$,word\"!")]);
+        let rows = parse_bitwarden(&csv);
+        let row = rows[0].as_ref().unwrap();
+        assert_eq!(row.title, "My, \"Big\" Title");
+        assert_eq!(row.password, "pa$$,word\"!");
+    }
+
+    #[test]
+    fn onepassword_roundtrip_with_tags() {
+        let mut e = entry("Netflix", "me@example.com", "pw");
+        e.tags = vec!["streaming".into(), "home".into()];
+        let csv = export_onepassword(&[e]);
+        let rows = parse_onepassword(&csv);
+        let row = rows[0].as_ref().unwrap();
+        assert_eq!(row.title, "Netflix");
+        assert_eq!(row.tags, vec!["streaming", "home"]);
+    }
+
+    #[test]
+    fn bitwarden_skips_non_login_type() {
+        let csv = "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n,,card,My Card,,,,,,,\n,,login,Ok,,,,,,,\n";
+        let rows = parse_bitwarden(csv);
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].is_err());
+        assert_eq!(rows[1].as_ref().unwrap().title, "Ok");
+    }
+
+    #[test]
+    fn empty_title_skipped() {
+        let csv = "Title,Username,Password,URL,Notes,Tags\n,User,pw,,,\nGood,User,pw,,,\n";
+        let rows = parse_onepassword(csv);
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].is_err());
+        assert_eq!(rows[1].as_ref().unwrap().title, "Good");
+    }
+
+    #[test]
+    fn empty_file_errors() {
+        assert_eq!(parse_bitwarden("").len(), 1);
+        assert_eq!(parse_onepassword("").len(), 1);
+        assert!(parse_bitwarden("")[0].is_err());
+    }
+}

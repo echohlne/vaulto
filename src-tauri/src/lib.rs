@@ -14,6 +14,7 @@ mod commands;
 mod crypto;
 mod entry;
 mod generator;
+mod import_export;
 mod vault;
 
 use commands::AppState;
@@ -113,6 +114,9 @@ pub fn run() {
             commands::get_vault_location,
             commands::set_vault_location,
             commands::reset_vault_location,
+            commands::default_export_path,
+            commands::export_vault,
+            commands::import_vault,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -5,6 +5,7 @@ use zeroize::Zeroize;
 
 use crate::entry::{EntryInput, EntryMeta};
 use crate::generator::GenerateOptions;
+use crate::import_export::ImportResult;
 use crate::vault::{AuditEvent, VaultSession};
 
 pub struct AppState {
@@ -301,6 +302,86 @@ pub fn delete_entry(entry_id: String, state: State<AppState>) -> Result<(), Stri
     let mut lock = state.session.lock().unwrap();
     let session = lock.as_mut().ok_or("vault is locked")?;
     session.delete(&entry_id)
+}
+
+/// Suggest a default export path (Desktop if available, else home dir).
+#[tauri::command]
+pub fn default_export_path(format: String) -> String {
+    let name = if format == "onepassword" { "1password" } else { "bitwarden" };
+    let base = dirs::desktop_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    base.join(format!("vaulto_{name}_{ts}.csv")).to_string_lossy().into_owned()
+}
+
+/// Export all entries (including passwords) as a plaintext CSV.
+#[tauri::command]
+pub fn export_vault(format: String, path: String, state: State<AppState>) -> Result<u32, String> {
+    touch(&state);
+    let entries = {
+        let lock = state.session.lock().unwrap();
+        let session = lock.as_ref().ok_or("vault is locked")?;
+        session.all_entries()
+    };
+    let content = match format.as_str() {
+        "bitwarden" => crate::import_export::export_bitwarden(&entries),
+        "onepassword" => crate::import_export::export_onepassword(&entries),
+        other => return Err(format!("未知格式：{other}")),
+    };
+    let count = entries.len() as u32;
+    std::fs::write(&path, content.as_bytes()).map_err(|e| format!("写入文件失败：{e}"))?;
+    {
+        let mut lock = state.session.lock().unwrap();
+        if let Some(s) = lock.as_mut() {
+            s.log_event("exported", &format!("导出 {count} 条条目（{format}）至 {path}"));
+        }
+    }
+    Ok(count)
+}
+
+/// Import entries from a CSV file. Existing data is never deleted.
+#[tauri::command]
+pub fn import_vault(format: String, path: String, state: State<AppState>) -> Result<ImportResult, String> {
+    touch(&state);
+    let content = std::fs::read_to_string(&path).map_err(|e| format!("读取文件失败：{e}"))?;
+    let rows = match format.as_str() {
+        "bitwarden" => crate::import_export::parse_bitwarden(&content),
+        "onepassword" => crate::import_export::parse_onepassword(&content),
+        other => return Err(format!("未知格式：{other}")),
+    };
+    let mut imported = 0u32;
+    let mut skipped = 0u32;
+    let mut errors: Vec<String> = Vec::new();
+    {
+        let mut lock = state.session.lock().unwrap();
+        let session = lock.as_mut().ok_or("vault is locked")?;
+        for row in rows {
+            match row {
+                Ok(r) => {
+                    session.add_silent(EntryInput {
+                        title: r.title,
+                        username: r.username,
+                        password: r.password,
+                        url: r.url,
+                        notes: r.notes,
+                        tags: r.tags,
+                    });
+                    imported += 1;
+                }
+                Err(e) => {
+                    errors.push(e);
+                    skipped += 1;
+                }
+            }
+        }
+        // Single log + persist for the whole batch.
+        session.log_event("imported", &format!("从 {path} 导入 {imported} 条条目（{format}），跳过 {skipped} 条"));
+    }
+    Ok(ImportResult { imported, skipped, errors })
 }
 
 #[cfg(test)]

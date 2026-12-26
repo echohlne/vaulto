@@ -358,6 +358,29 @@ impl VaultSession {
         self.logs.clone()
     }
 
+    /// Return a clone of all entries including passwords — used for export.
+    pub fn all_entries(&self) -> Vec<Entry> {
+        self.entries.clone()
+    }
+
+    /// Add an entry without logging or persisting; used for bulk import.
+    /// The caller must invoke `log_event` once after all adds to trigger persist.
+    pub fn add_silent(&mut self, input: crate::entry::EntryInput) {
+        let now = now_iso();
+        let entry = Entry {
+            id: uuid::Uuid::new_v4().to_string(),
+            title: input.title,
+            username: input.username,
+            password: input.password,
+            url: input.url,
+            notes: input.notes,
+            tags: input.tags,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        self.entries.push(entry);
+    }
+
     /// Push an audit event, trim to MAX_AUDIT_EVENTS, and persist.
     /// Callers (add/update/delete) must NOT call persist themselves —
     /// this is the single persist point per mutation.
