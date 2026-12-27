@@ -226,6 +226,16 @@
     }
   }
 
+  /** Manual window drag: mousedown anywhere on the topbar that is not on an
+   *  interactive control starts a native drag. Avoids relying on Tauri's
+   *  injected data-tauri-drag-region script, which the app CSP blocks. */
+  function handleTopbarDown(e: MouseEvent) {
+    const target = e.target as HTMLElement;
+    if (target.closest('button')) return;
+    if (e.button !== 0) return;
+    getCurrentWindow().startDragging();
+  }
+
   async function lock() {
     try {
       await api.lock();
@@ -458,7 +468,8 @@
 
 {:else}
   <div class="app-layout">
-    <header class="topbar" data-tauri-drag-region>
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <header class="topbar" data-tauri-drag-region onmousedown={handleTopbarDown}>
       <span class="logo" data-tauri-drag-region>
         <Logo size={18} />
         <span class="logo-name" data-tauri-drag-region>Vaulto</span>
