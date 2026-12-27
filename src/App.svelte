@@ -1,5 +1,6 @@
 <script lang="ts">
   import { listen } from '@tauri-apps/api/event';
+  import { getCurrentWindow } from '@tauri-apps/api/window';
   import { api, type EntryMeta, type ImportResult, errMsg, errCode } from './lib/api';
   import { checkPasswordStrength } from './lib/strength';
   import { VAULT_AUTO_LOCKED } from './lib/events';
@@ -7,6 +8,7 @@
   import EntryDetail from './lib/EntryDetail.svelte';
   import EntryEditor from './lib/EntryEditor.svelte';
   import AuditLogViewer from './lib/AuditLogViewer.svelte';
+  import Logo from './lib/Logo.svelte';
 
   type VaultStatus = 'Loading' | 'Uninitialized' | 'Locked' | 'Unlocked';
   type View = 'detail' | 'editor';
@@ -459,7 +461,7 @@
   <div class="center-screen">
     <div class="auth-card">
       <div class="auth-brand">
-        <div class="auth-logo-ring">🔐</div>
+        <div class="auth-logo-ring"><Logo size={28} /></div>
         <h1 class="auth-title">Vaulto</h1>
         <p class="auth-subtitle">创建你的本地加密密码库</p>
       </div>
@@ -489,7 +491,7 @@
   <div class="center-screen">
     <div class="auth-card">
       <div class="auth-brand">
-        <div class="auth-logo-ring">🔐</div>
+        <div class="auth-logo-ring"><Logo size={28} /></div>
         <h1 class="auth-title">Vaulto</h1>
         <p class="auth-subtitle">输入主密码以解锁</p>
       </div>
@@ -515,12 +517,17 @@
 
 {:else}
   <div class="app-layout">
-    <header class="topbar">
-      <span class="logo">🔐</span>
+    <header class="topbar" data-tauri-drag-region>
+      <span class="logo" data-tauri-drag-region><Logo size={18} /><span class="logo-name" data-tauri-drag-region>Vaulto</span></span>
       <div class="topbar-actions">
         <button class="btn-lock" onclick={openSettings}>设置</button>
         <button class="btn-lock" onclick={() => (showAuditLog = true)}>操作日志</button>
         <button class="btn-lock" onclick={lock}>锁定</button>
+        <span class="win-controls">
+          <button class="win-btn" title="最小化" onclick={() => getCurrentWindow().minimize()}>─</button>
+          <button class="win-btn" title="最大化 / 还原" onclick={() => getCurrentWindow().toggleMaximize()}>□</button>
+          <button class="win-btn win-close" title="关闭" onclick={() => getCurrentWindow().close()}>✕</button>
+        </span>
       </div>
     </header>
 
@@ -880,7 +887,12 @@
     border-bottom: 1px solid rgba(255, 255, 255, .12);
     flex-shrink: 0;
   }
-  .logo { font-weight: 600; font-size: .95rem; letter-spacing: .02em; }
+  .logo {
+    display: flex; align-items: center; gap: .4rem;
+    font-weight: 600; font-size: .9rem; letter-spacing: .02em;
+    color: #f1f5f9;
+  }
+  .logo-name { line-height: 1; }
   .btn-lock {
     background: rgba(255,255,255,.1); color: #f1f5f9; border: none;
     padding: .3rem .75rem; border-radius: var(--radius); cursor: pointer; font-size: .95rem;
@@ -888,7 +900,23 @@
   }
   .btn-lock:hover { background: rgba(255,255,255,.18); }
   .btn-lock:focus-visible { outline: 2px solid #93c5fd; outline-offset: 1px; }
-  .topbar-actions { display: flex; gap: .5rem; }
+  .topbar-actions { display: flex; gap: .5rem; align-items: center; }
+  .win-controls {
+    display: flex; align-items: center; gap: 0;
+    margin-left: .5rem;
+    border-left: 1px solid rgba(255,255,255,.12);
+    padding-left: .5rem;
+  }
+  .win-btn {
+    background: none; border: none; cursor: pointer;
+    color: #94a3b8; font-size: .78rem;
+    width: 28px; height: 28px; border-radius: 4px;
+    display: flex; align-items: center; justify-content: center;
+    transition: background .1s, color .1s;
+    -webkit-app-region: no-drag;
+  }
+  .win-btn:hover { background: rgba(255,255,255,.12); color: #f1f5f9; }
+  .win-close:hover { background: #dc2626; color: #fff; }
 
   /* Settings modal */
   .modal-overlay {
