@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api, type EntryMeta, formatTs } from './api';
+  import Icon from './Icon.svelte';
 
   let {
     entry,
@@ -95,10 +96,8 @@
     finally { revealing = false; }
   }
 
-  // Hide when the entry changes (user navigates to another entry).
   $effect(() => { entry.id; hidePassword(); });
 
-  // Clean up ALL timers on component destroy (R7 / review R-FE14).
   $effect(() => {
     return () => {
       hidePassword();
@@ -113,9 +112,17 @@
   <header class="detail-header">
     <h2 class="title">{entry.title || '(无标题)'}</h2>
     <div class="header-actions">
-      <button class="btn-edit" onclick={onEdit} title="编辑">✏️ 编辑</button>
-      <button class="btn-delete" onclick={confirmDelete} title="删除">🗑 删除</button>
-      <button class="btn-icon" onclick={onClose} title="关闭">✕</button>
+      <button class="btn-action" onclick={onEdit} title="编辑">
+        <Icon name="edit" size={14} />
+        <span>编辑</span>
+      </button>
+      <button class="btn-action btn-danger" onclick={confirmDelete} title="删除">
+        <Icon name="trash" size={14} />
+        <span>删除</span>
+      </button>
+      <button class="btn-icon" onclick={onClose} title="关闭">
+        <Icon name="close" size={14} />
+      </button>
     </div>
   </header>
 
@@ -124,19 +131,15 @@
       <div class="field">
         <dt>用户名</dt>
         <dd>
-          <span>{entry.username}</span>
+          <span class="field-value">{entry.username}</span>
           <button
-            class={[
-              'copy-inline',
-              copyState.username === 'copied' && 'copied',
-              copyState.username === 'error' && 'errored',
-              copyState.username !== 'idle' && 'busy',
-            ].filter(Boolean).join(' ')}
+            class={['copy-btn', copyState.username === 'copied' && 'copied', copyState.username === 'error' && 'errored'].filter(Boolean).join(' ')}
             disabled={copyState.username !== 'idle'}
             onclick={copyUsername}
             title="复制用户名"
           >
-            {copyState.username === 'copied' ? '✓' : copyState.username === 'error' ? '✗' : '⎘'}
+            <Icon name="copy" size={12} />
+            {copyState.username === 'copied' ? '已复制' : copyState.username === 'error' ? '失败' : '复制'}
           </button>
         </dd>
       </div>
@@ -144,32 +147,33 @@
 
     <div class="field">
       <dt>密码</dt>
-      <dd>
-        {#if revealedPw !== null}
-          <span class="pw-revealed">{revealedPw}</span>
-          <span class="reveal-countdown">{revealCountdown}s</span>
-        {:else}
-          <span class="pw-mask">••••••••</span>
-        {/if}
-        <button
-          class="btn-reveal"
-          disabled={revealing}
-          onclick={toggleReveal}
-          title={revealedPw !== null ? '隐藏密码' : '显示密码（10 秒后自动隐藏）'}
-        >
-          {revealedPw !== null ? '隐藏' : revealing ? '…' : '👁 显示'}
-        </button>
-        <button
-          class={[
-            'btn-copy-pw',
-            copyState.password === 'copied' && 'copied',
-            copyState.password === 'error' && 'errored',
-          ].filter(Boolean).join(' ')}
-          disabled={copyState.password !== 'idle'}
-          onclick={copyPassword}
-        >
-          {copyState.password === 'copying' ? '复制中…' : copyState.password === 'copied' ? '已复制 ✓' : copyState.password === 'error' ? '失败' : '复制密码'}
-        </button>
+      <dd class="dd-pw">
+        <span class="pw-value">
+          {#if revealedPw !== null}
+            <code class="pw-revealed">{revealedPw}</code>
+            <span class="reveal-countdown">{revealCountdown}s</span>
+          {:else}
+            <span class="pw-mask">••••••••••</span>
+          {/if}
+        </span>
+        <div class="pw-actions">
+          <button class="btn-outline" disabled={revealing} onclick={toggleReveal} title={revealedPw !== null ? '隐藏' : '显示'}>
+            {#if revealedPw !== null}
+              <Icon name="eyeoff" size={13} />
+            {:else}
+              <Icon name="eye" size={13} />
+            {/if}
+            {revealedPw !== null ? '隐藏' : revealing ? '…' : '显示'}
+          </button>
+          <button
+            class={['btn-outline', 'btn-copy-pw', copyState.password === 'copied' && 'copied', copyState.password === 'error' && 'errored'].filter(Boolean).join(' ')}
+            disabled={copyState.password !== 'idle'}
+            onclick={copyPassword}
+          >
+            <Icon name="copy" size={13} />
+            {copyState.password === 'copying' ? '复制中…' : copyState.password === 'copied' ? '已复制' : copyState.password === 'error' ? '失败' : '复制密码'}
+          </button>
+        </div>
       </dd>
     </div>
 
@@ -177,7 +181,7 @@
       <div class="field">
         <dt>网址</dt>
         <dd>
-          <a href={entry.url} target="_blank" rel="noreferrer noopener">{entry.url}</a>
+          <a href={entry.url} target="_blank" rel="noreferrer noopener" class="field-value link">{entry.url}</a>
         </dd>
       </div>
     {/if}
@@ -197,19 +201,15 @@
       <div class="field">
         <dt>TOTP</dt>
         <dd>
-          <!-- R7: hint clarified; copy goes through guarded backend command -->
-          <span class="totp-hint">TOTP 密钥已存储，可复制至 Authenticator 应用</span>
+          <span class="field-value totp-hint">密钥已存储</span>
           <button
-            class={[
-              'btn-copy-totp',
-              copyState.totp === 'copied' && 'copied',
-              copyState.totp === 'error' && 'errored',
-            ].filter(Boolean).join(' ')}
+            class={['btn-outline', copyState.totp === 'copied' && 'copied', copyState.totp === 'error' && 'errored'].filter(Boolean).join(' ')}
             disabled={copyState.totp !== 'idle'}
             onclick={copyTotp}
             title="复制 TOTP 密钥（30 秒后自动清除剪贴板）"
           >
-            {copyState.totp === 'copying' ? '复制中…' : copyState.totp === 'copied' ? '已复制 ✓' : copyState.totp === 'error' ? '失败' : '复制密钥'}
+            <Icon name="copy" size={13} />
+            {copyState.totp === 'copying' ? '复制中…' : copyState.totp === 'copied' ? '已复制' : copyState.totp === 'error' ? '失败' : '复制密钥'}
           </button>
         </dd>
       </div>
@@ -224,114 +224,128 @@
   </dl>
 
   <p class="meta">
-    创建于 {formatTs(entry.created_at)} &nbsp;·&nbsp; 修改于 {formatTs(entry.updated_at)}
+    创建 {formatTs(entry.created_at)} · 修改 {formatTs(entry.updated_at)}
   </p>
 </article>
 
 <style>
   .detail {
-    flex: 1; padding: 1.75rem 2rem;
-    display: flex; flex-direction: column; gap: 1.1rem;
+    flex: 1; padding: 32px;
+    display: flex; flex-direction: column; gap: 24px;
     overflow-y: auto;
+    scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;
   }
+  .detail::-webkit-scrollbar { width: 7px; }
+  .detail::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 4px; }
+
   .detail-header {
-    display: flex; align-items: flex-start; gap: .5rem;
+    display: flex; align-items: flex-start; gap: 12px;
   }
-  .title { margin: 0; font-size: 1.2rem; flex: 1; word-break: break-word; color: #1e293b; }
-  .header-actions { display: flex; align-items: center; gap: .3rem; flex-shrink: 0; }
-  .btn-edit {
-    background: none; border: 1px solid #cbd5e1; cursor: pointer;
-    color: #374151; font-size: .78rem; padding: .2rem .55rem;
-    border-radius: 6px; transition: background .1s, border-color .1s;
-    white-space: nowrap;
+  .title {
+    margin: 0; font-size: 18px; font-weight: 700; flex: 1;
+    word-break: break-word; color: var(--ink);
+    line-height: 1.3;
   }
-  .btn-edit:hover { background: #e0e7ff; border-color: #2563eb; color: #2563eb; }
-  .btn-edit:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
-  .btn-delete {
-    background: none; border: 1px solid #fca5a5; cursor: pointer;
-    color: #dc2626; font-size: .78rem; padding: .2rem .55rem;
-    border-radius: 6px; transition: background .1s;
-    white-space: nowrap;
+  .header-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; margin-top: 2px; }
+
+  .btn-action {
+    display: flex; align-items: center; gap: 5px;
+    background: none; border: 1px solid var(--line-strong);
+    height: 30px; padding: 0 10px; border-radius: var(--radius-s);
+    cursor: pointer; font-size: 12px; font-family: inherit;
+    color: var(--ink-2);
+    transition: all .15s ease;
   }
-  .btn-delete:hover { background: #fee2e2; }
-  .btn-delete:focus-visible { outline: 2px solid #dc2626; outline-offset: 2px; }
+  .btn-action:hover { background: var(--bg); border-color: var(--line-strong); }
+  .btn-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .btn-action.btn-danger { color: var(--danger); border-color: #fca5a5; }
+  .btn-action.btn-danger:hover { background: var(--danger-soft); }
+
   .btn-icon {
     background: none; border: none; cursor: pointer;
-    color: #94a3b8; font-size: 1rem; padding: .2rem .4rem;
-    border-radius: 6px; transition: background .1s, color .1s;
+    color: var(--ink-4); padding: 6px; border-radius: var(--radius-s);
+    display: flex; align-items: center;
+    transition: all .15s ease;
   }
-  .btn-icon:hover { background: #f1f5f9; color: #374151; }
-  .btn-icon:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
-  .meta { font-size: .75rem; color: #9ca3af; margin: 0; }
-  .fields { margin: 0; display: flex; flex-direction: column; gap: .8rem; }
-  .field { display: flex; flex-direction: column; gap: .2rem; }
-  dt { font-size: .75rem; font-weight: 600; color: #64748b; text-transform: uppercase; letter-spacing: .06em; }
+  .btn-icon:hover { background: var(--bg); color: var(--ink-2); }
+  .btn-icon:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .fields { margin: 0; display: flex; flex-direction: column; gap: 20px; }
+  .field { display: flex; flex-direction: column; gap: 6px; }
+
+  dt {
+    font-size: 10px; font-weight: 700; color: var(--ink-4);
+    text-transform: uppercase; letter-spacing: .08em;
+  }
   dd {
-    margin: 0; display: flex; align-items: center; gap: .5rem;
-    font-size: .9rem; word-break: break-all;
+    margin: 0; display: flex; align-items: center; gap: 8px;
+    font-size: 14px; word-break: break-all;
   }
   dd.notes {
-    display: block;
-    white-space: pre-wrap;
-    color: #374151;
-    line-height: 1.5;
+    display: block; white-space: pre-wrap;
+    color: var(--ink-2); line-height: 1.6; font-size: 14px;
   }
-  .tags-row { display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; }
+  .tags-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .tag {
-    background: #e0e7ff; color: #3730a3;
-    padding: .15rem .5rem; border-radius: 999px;
-    font-size: .75rem; font-weight: 500;
+    background: var(--accent-soft); color: var(--accent-ink);
+    padding: 3px 10px; border-radius: 999px;
+    font-size: 12px; font-weight: 500;
   }
-  .copy-inline {
-    background: none; border: none; cursor: pointer;
-    color: #64748b; font-size: 1rem; padding: 0 .25rem;
-    border-radius: 3px; transition: color .1s;
+
+  .field-value { color: var(--ink); flex: 1; }
+  .totp-hint { font-size: 13px; color: var(--ink-3); font-style: italic; }
+
+  .dd-pw { flex-wrap: wrap; gap: 10px; }
+  .pw-value { display: flex; align-items: center; gap: 8px; }
+  .pw-actions { display: flex; align-items: center; gap: 6px; }
+
+  .pw-mask {
+    font-family: ui-monospace, monospace; letter-spacing: .15em;
+    color: var(--ink-3); font-size: 16px;
   }
-  .copy-inline:hover { color: #2563eb; }
-  .copy-inline:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
-  .copy-inline.copied { color: #16a34a; }
-  .copy-inline.errored { color: #dc2626; }
-  .copy-inline.busy { cursor: not-allowed; opacity: .6; }
-  .pw-mask { letter-spacing: .15em; color: #374151; }
   .pw-revealed {
-    font-family: ui-monospace, Consolas, monospace;
-    font-size: .95rem; color: #1e293b; word-break: break-all;
-    background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px;
-    padding: .15rem .5rem;
+    font-family: ui-monospace, monospace; font-size: 14px;
+    color: var(--ink); word-break: break-all;
+    background: var(--panel-soft); border: 1px solid var(--line);
+    border-radius: var(--radius-s); padding: 4px 8px;
   }
   .reveal-countdown {
-    font-size: .75rem; color: #d97706; font-variant-numeric: tabular-nums;
+    font-size: 11px; color: var(--warn-ink); font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
-  .btn-reveal {
-    padding: .3rem .75rem; border: 1px solid #cbd5e1;
-    border-radius: 6px; cursor: pointer; font-size: .82rem;
-    background: #f8f9fa; transition: background .1s, color .1s, border-color .1s;
+
+  .btn-outline {
+    display: flex; align-items: center; gap: 5px;
+    background: none; border: 1px solid var(--line-strong); color: var(--ink-2);
+    height: 28px; padding: 0 10px; border-radius: var(--radius-s);
+    cursor: pointer; font-size: 12px; font-family: inherit; white-space: nowrap;
+    transition: all .15s ease;
   }
-  .btn-reveal:hover { background: #e0e7ff; border-color: #2563eb; color: #2563eb; }
-  .btn-reveal:disabled { cursor: not-allowed; opacity: .6; }
+  .btn-outline:hover { background: var(--bg); border-color: var(--accent); color: var(--accent); }
+  .btn-outline:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .btn-outline:disabled { cursor: not-allowed; opacity: .45; }
+  .btn-outline.copied { background: var(--success-soft); border-color: var(--success); color: var(--success); }
+  .btn-outline.errored { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
+
   .btn-copy-pw {
-    padding: .3rem .75rem; border: 1px solid #cbd5e1;
-    border-radius: 6px; cursor: pointer; font-size: .82rem;
-    background: #f8f9fa; transition: background .1s, color .1s, border-color .1s;
+    white-space: nowrap;
   }
-  .btn-copy-pw:hover { background: #e0e7ff; border-color: #2563eb; color: #2563eb; }
-  .btn-copy-pw:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
-  .btn-copy-pw:disabled { cursor: not-allowed; opacity: .6; }
-  .btn-copy-pw.copied { background: #dcfce7; border-color: #16a34a; color: #16a34a; }
-  .btn-copy-pw.errored { background: #fee2e2; border-color: #dc2626; color: #dc2626; }
-  .totp-hint { font-size: .78rem; color: #94a3b8; }
-  .btn-copy-totp {
-    padding: .3rem .75rem; border: 1px solid #cbd5e1;
-    border-radius: 6px; cursor: pointer; font-size: .82rem;
-    background: #f8f9fa; transition: background .1s, border-color .1s, color .1s;
+
+  .copy-btn {
+    display: flex; align-items: center; gap: 4px;
+    background: none; border: 1px solid var(--line-strong); color: var(--ink-3);
+    height: 24px; padding: 0 8px; border-radius: var(--radius-s);
+    cursor: pointer; font-size: 11px; font-family: inherit;
+    transition: all .15s ease;
   }
-  .btn-copy-totp:hover { background: #e0e7ff; border-color: #2563eb; color: #2563eb; }
-  .btn-copy-totp:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
-  .btn-copy-totp:disabled { cursor: not-allowed; opacity: .6; }
-  .btn-copy-totp.copied { background: #dcfce7; border-color: #16a34a; color: #16a34a; }
-  .btn-copy-totp.errored { background: #fee2e2; border-color: #dc2626; color: #dc2626; }
-  a { color: #2563eb; text-decoration: none; word-break: break-all; }
-  a:hover { text-decoration: underline; }
-  .meta { font-size: .75rem; color: #9ca3af; margin: 0; }
+  .copy-btn:hover { background: var(--bg); color: var(--accent); border-color: var(--accent); }
+  .copy-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .copy-btn:disabled { cursor: not-allowed; opacity: .45; }
+  .copy-btn.copied { background: var(--success-soft); border-color: var(--success); color: var(--success); }
+  .copy-btn.errored { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
+
+  .link { color: var(--accent); text-decoration: none; }
+  .link:hover { text-decoration: underline; }
+
+  .meta { font-size: 11px; color: var(--ink-4); margin: 0; }
 </style>

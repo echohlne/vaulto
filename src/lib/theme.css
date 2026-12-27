@@ -1,0 +1,32 @@
+/* Vaulto design tokens — single source of truth for every surface.
+   Palette: security/SaaS "trust indigo" on slate neutrals (light mode). */
+:root {
+  --bg: #f6f7fb;
+  --panel: #ffffff;
+  --panel-soft: #f8fafd;
+  --ink: #0f172a;
+  --ink-2: #334155;
+  --ink-3: #64748b;
+  --ink-4: #94a3b8;
+  --accent: #4f46e5;
+  --accent-hover: #4338ca;
+  --accent-soft: #eef2ff;
+  --accent-ink: #3730a3;
+  --line: #e6eaf2;
+  --line-strong: #cbd5e1;
+  --danger: #dc2626;
+  --danger-soft: #fee2e2;
+  --success: #059669;
+  --success-soft: #d1fae5;
+  --warn-soft: #fef3c7;
+  --warn-ink: #92400e;
+  --navy-900: #0b1220;
+  --navy-800: #111b31;
+  --navy-700: #182545;
+  --radius-s: 8px;
+  --radius: 10px;
+  --radius-l: 14px;
+  --shadow-s: 0 1px 2px rgba(15, 23, 42, .06);
+  --shadow: 0 6px 20px rgba(15, 23, 42, .08);
+  --shadow-l: 0 24px 60px rgba(2, 6, 23, .30);
+}

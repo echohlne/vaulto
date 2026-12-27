@@ -9,6 +9,7 @@
   import EntryEditor from './lib/EntryEditor.svelte';
   import AuditLogViewer from './lib/AuditLogViewer.svelte';
   import Logo from './lib/Logo.svelte';
+  import Icon from './lib/Icon.svelte';
 
   type VaultStatus = 'Loading' | 'Uninitialized' | 'Locked' | 'Unlocked';
   type View = 'detail' | 'editor';
@@ -145,8 +146,6 @@
   let ieError = $state('');
 
   async function refreshExportPath() {
-    // Only auto-fill if the path is empty or still matches a previous auto-fill
-    // (don't overwrite a path the user has manually edited).
     const isAutoFill = !exportPath ||
       /vaulto_(bitwarden|1password)_\d+\.csv$/.test(exportPath);
     if (!isAutoFill) return;
@@ -163,8 +162,6 @@
     try {
       exportResult = await api.exportVault(ieFormat, exportPath.trim(), false);
     } catch (e) {
-      // Backend refuses silent overwrite; ask once and retry explicitly (N1:
-      // branch on the structured error code, not a magic message string).
       if (errCode(e) === 'file_exists') {
         if (confirm('目标文件已存在。确认覆盖？')) {
           try {
@@ -206,17 +203,12 @@
     try {
       entries = await api.listEntries();
     } catch {
-      // Only clear entries if the vault is actually locked; otherwise keep
-      // the stale list visible rather than showing a false "empty" state.
       if (status !== 'Unlocked') entries = [];
     }
   }
 
   let deleting = $state(false);
-  let actionError = $state(''); // inline banner for entry-level failures
-
-  /** Normalize invoke errors: extract message from structured {code,message} payloads (N1). */
-  // errMsg and errCode are imported from api.ts
+  let actionError = $state('');
 
   async function createVault() {
     error = '';
@@ -247,9 +239,6 @@
       creating = false;
     }
   }
-
-  /** Returns ok=true when the password meets minimum complexity. */
-  // Note: implementation lives in src/lib/strength.ts (imported above)
 
   let createStrength = $derived(masterPassword ? checkPasswordStrength(masterPassword) : null);
 
@@ -305,7 +294,6 @@
 
   async function afterSave(newEntryId?: string) {
     await loadEntries();
-    // After edit: re-select the same entry; after add: use returned id directly
     if (editingEntry) {
       view = 'detail';
     } else {
@@ -316,7 +304,6 @@
 
   async function deleteEntry() {
     if (!selectedEntry || deleting) return;
-    // Confirmation is already shown in EntryDetail.svelte — don't double-prompt.
     deleting = true;
     actionError = '';
     try {
@@ -331,7 +318,7 @@
     }
   }
 
-  let settingsLockedOnly = $state(false); // true = only the storage section is usable
+  let settingsLockedOnly = $state(false);
 
   function openSettings() {
     settingsLockedOnly = false;
@@ -343,7 +330,6 @@
     showSettings = true;
   }
 
-  /** Open the storage-directory-only settings sheet (lock screen entry). */
   function openStorageSettings() {
     settingsLockedOnly = true;
     dirError = '';
@@ -395,8 +381,8 @@
     if (status === 'Unlocked') loadEntries();
   });
 
-  // Keyboard shortcuts. ESC closes modals in every app state (locked included);
-  // the remaining shortcuts are active only while the vault is unlocked.
+  // Keyboard shortcuts. ESC closes modals in every app state; the rest are
+  // active only while the vault is unlocked.
   $effect(() => {
     function handleKeydown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
@@ -443,8 +429,6 @@
       selectedId = null;
       view = null;
       status = 'Locked';
-      // Close any open modals and clear sensitive inputs so decrypted data
-      // isn't left visible on the locked screen.
       showSettings = false;
       showAuditLog = false;
       masterPassword = '';
@@ -455,7 +439,7 @@
 </script>
 
 {#if status === 'Loading'}
-  <div class="center-screen"><p>加载中…</p></div>
+  <div class="center-screen"><p class="loading-text">加载中…</p></div>
 
 {:else if status === 'Uninitialized'}
   <div class="center-screen">
@@ -510,7 +494,7 @@
       </form>
       {#if error}<p class="error">{error}</p>{/if}
       <p class="auth-footer">
-        <button class="link-btn" onclick={openStorageSettings}>⚙ 存储目录设置</button>
+        <button class="link-btn" onclick={openStorageSettings}>存储目录设置</button>
       </p>
     </div>
   </div>
@@ -518,11 +502,15 @@
 {:else}
   <div class="app-layout">
     <header class="topbar" data-tauri-drag-region>
-      <span class="logo" data-tauri-drag-region><Logo size={18} /><span class="logo-name" data-tauri-drag-region>Vaulto</span></span>
+      <span class="logo" data-tauri-drag-region>
+        <Logo size={18} />
+        <span class="logo-name" data-tauri-drag-region>Vaulto</span>
+      </span>
+      <div class="topbar-spacer" data-tauri-drag-region></div>
       <div class="topbar-actions">
-        <button class="btn-lock" onclick={openSettings}>设置</button>
-        <button class="btn-lock" onclick={() => (showAuditLog = true)}>操作日志</button>
-        <button class="btn-lock" onclick={lock}>锁定</button>
+        <button class="topbar-btn" onclick={openSettings}>设置</button>
+        <button class="topbar-btn" onclick={() => (showAuditLog = true)}>操作日志</button>
+        <button class="topbar-btn topbar-btn-lock" onclick={lock}>锁定</button>
         <span class="win-controls">
           <button class="win-btn" title="最小化" onclick={() => getCurrentWindow().minimize()}>─</button>
           <button class="win-btn" title="最大化 / 还原" onclick={() => getCurrentWindow().toggleMaximize()}>□</button>
@@ -544,7 +532,7 @@
         {#if actionError}
           <div class="action-error-banner">
             <span>{actionError}</span>
-            <button class="banner-close" onclick={() => (actionError = '')}>✕</button>
+            <button class="banner-close" onclick={() => (actionError = '')}><Icon name="close" size={12} /></button>
           </div>
         {/if}
         {#if view === 'detail' && selectedEntry}
@@ -562,8 +550,8 @@
           />
         {:else}
           <div class="empty-state">
-            <span class="empty-glyph" aria-hidden="true">🔐</span>
-            <p>从左侧选择条目，或点击「＋ 新增条目」</p>
+            <div class="empty-glyph"><Logo size={40} /></div>
+            <p>从左侧选择条目，或点击「新增条目」</p>
           </div>
         {/if}
       </main>
@@ -579,158 +567,157 @@
     <div class="modal-card settings-card" onclick={e => e.stopPropagation()}>
       <div class="settings-header">
         <h2>设置</h2>
-        <button class="btn-icon-sm" onclick={() => (showSettings = false)} title="关闭">✕</button>
+        <button class="btn-icon-sm" onclick={() => (showSettings = false)} title="关闭">
+          <Icon name="close" size={14} />
+        </button>
       </div>
 
-      {#if !settingsLockedOnly}
-      <!-- Section: Change password -->
-      <section class="settings-section">
-        <h3 class="section-title">修改主密码</h3>
-        <form onsubmit={submitChangePassword}>
-          <label class="settings-label">
-            <span>当前密码</span>
-            <input type="password" bind:value={oldPw} placeholder="当前主密码" disabled={pwSaving} />
-          </label>
-          <label class="settings-label">
-            <span>新密码</span>
-            <input type="password" bind:value={newPw} placeholder="新主密码（至少 8 位）" disabled={pwSaving} />
-          </label>
-          <label class="settings-label">
-            <span>确认新密码</span>
-            <input type="password" bind:value={newPw2} placeholder="再次输入新密码" disabled={pwSaving} />
-          </label>
-          {#if pwError}<p class="error">{pwError}</p>{/if}
-          <div class="modal-actions">
-            <button type="submit" class="btn-primary" disabled={pwSaving}>
-              {#if pwSaving}<span class="spinner spinner-dark" aria-hidden="true"></span>加密重写中…{:else}保存{/if}
-            </button>
-          </div>
-        </form>
-      </section>
-      {/if}
-
-      <!-- Section: Vault directory — always shown -->
-      <section class="settings-section">
-        <h3 class="section-title">数据目录</h3>
-        <p class="settings-desc">
-          当前：<code class="dir-path">{vaultDir || '加载中…'}</code>
-          {#if vaultDirCustom}<span class="badge-custom">自定义</span>{:else}<span class="badge-default">默认</span>{/if}
-        </p>
-        <p class="settings-hint">
-          更改目录需先 <strong>锁定</strong> 密码库，原文件将复制到新目录，旧文件保留（建议手动删除）。
-        </p>
-        {#if status === 'Unlocked'}
-          <p class="settings-warn">⚠ 当前密码库已解锁，请先锁定再迁移目录</p>
+      <div class="settings-body">
+        {#if !settingsLockedOnly}
+        <section class="settings-section">
+          <h3 class="section-title">修改主密码</h3>
+          <form onsubmit={submitChangePassword}>
+            <label class="field">
+              <span>当前密码</span>
+              <input type="password" bind:value={oldPw} placeholder="当前主密码" disabled={pwSaving} />
+            </label>
+            <label class="field">
+              <span>新密码</span>
+              <input type="password" bind:value={newPw} placeholder="新主密码（至少 8 位）" disabled={pwSaving} />
+            </label>
+            <label class="field">
+              <span>确认新密码</span>
+              <input type="password" bind:value={newPw2} placeholder="再次输入新密码" disabled={pwSaving} />
+            </label>
+            {#if pwError}<p class="error">{pwError}</p>{/if}
+            <div class="section-actions">
+              <button type="submit" class="btn-primary" disabled={pwSaving}>
+                {#if pwSaving}<span class="spinner spinner-dark" aria-hidden="true"></span>加密重写中…{:else}保存{/if}
+              </button>
+            </div>
+          </form>
+        </section>
         {/if}
-        <div class="dir-row">
-          <input type="text" class="dir-input" bind:value={newVaultDir}
-            placeholder="如：D:\MyVaults" disabled={dirSaving || status === 'Unlocked'} />
-          <button class="btn-sm-primary" onclick={applyVaultDir} disabled={dirSaving || !newVaultDir.trim() || status === 'Unlocked'}>
-            {dirSaving ? '迁移中…' : '应用'}
-          </button>
-          {#if vaultDirCustom}
-            <button class="btn-sm-secondary" onclick={restoreDefaultDir} disabled={dirSaving || status === 'Unlocked'}>
-              恢复默认
-            </button>
+
+        <section class="settings-section">
+          <h3 class="section-title">数据目录</h3>
+          <p class="settings-desc">
+            当前：<code class="dir-path">{vaultDir || '加载中…'}</code>
+            {#if vaultDirCustom}<span class="badge-custom">自定义</span>{:else}<span class="badge-default">默认</span>{/if}
+          </p>
+          {#if status === 'Unlocked'}
+            <p class="settings-warn">当前密码库已解锁，请先锁定再迁移目录</p>
           {/if}
-        </div>
-        {#if dirError}<p class="error">{dirError}</p>{/if}
-      </section>
-
-      {#if !settingsLockedOnly}
-      <!-- Section: Tag management -->
-      <section class="settings-section">
-        <h3 class="section-title">标签管理</h3>
-        {#if allTags.length === 0}
-          <p class="settings-hint">暂无标签。</p>
-        {:else}
-          <div class="tag-chips">
-            {#each allTags as t}
-              <span class="tag-chip">{t}</span>
-            {/each}
-          </div>
-        {/if}
-        <div class="tag-row">
-          <select class="tag-select" bind:value={tagRenameOld} disabled={tagSaving}>
-            <option value="">选择要重命名的标签</option>
-            {#each allTags as t}<option value={t}>{t}</option>{/each}
-          </select>
-          <span class="arrow">→</span>
-          <input type="text" class="tag-input-sm" bind:value={tagRenameNew}
-            placeholder="新标签名" disabled={tagSaving} />
-          <button class="btn-sm-primary" onclick={applyTagRename}
-            disabled={tagSaving || !tagRenameOld || !tagRenameNew.trim()}>
-            重命名
-          </button>
-        </div>
-        <div class="tag-row">
-          <select class="tag-select" bind:value={tagDeleteName} disabled={tagSaving}>
-            <option value="">选择要删除的标签</option>
-            {#each allTags as t}<option value={t}>{t}</option>{/each}
-          </select>
-          <button class="btn-sm-danger" onclick={applyTagDelete}
-            disabled={tagSaving || !tagDeleteName}>
-            删除
-          </button>
-        </div>
-        {#if tagError}<p class="error">{tagError}</p>{/if}
-      </section>
-
-      <!-- Section: Import / Export -->
-      <section class="settings-section">
-        <h3 class="section-title">导入 / 导出</h3>
-        <p class="settings-hint">支持 Bitwarden CSV 和 1Password CSV 格式。导出为明文，请妥善保管。</p>
-
-        <div class="ie-format-row">
-          <span class="ie-label">格式</span>
-          <select class="tag-select" bind:value={ieFormat} onchange={refreshExportPath} disabled={ieSaving}>
-            <option value="bitwarden">Bitwarden CSV</option>
-            <option value="onepassword">1Password CSV</option>
-          </select>
-        </div>
-
-        <div class="ie-group">
-          <p class="ie-group-title">导出</p>
-          <div class="dir-row">
-            <input type="text" class="dir-input" bind:value={exportPath}
-              placeholder="导出文件完整路径，如 C:\Users\you\Desktop\export.csv"
-              disabled={ieSaving} />
-            <button class="btn-sm-primary" onclick={doExport}
-              disabled={ieSaving || !exportPath.trim()}>
-              {ieSaving && ieOp === 'export' ? '导出中…' : '导出'}
+          <div class="row">
+            <input type="text" class="input" bind:value={newVaultDir}
+              placeholder="如：D:\MyVaults" disabled={dirSaving || status === 'Unlocked'} />
+            <button class="btn-sm-primary" onclick={applyVaultDir}
+              disabled={dirSaving || !newVaultDir.trim() || status === 'Unlocked'}>
+              {dirSaving ? '迁移中…' : '应用'}
             </button>
-          </div>
-          {#if exportResult !== null}
-            <p class="ie-ok">✓ 已导出 {exportResult} 条条目</p>
-          {/if}
-        </div>
-
-        <div class="ie-group">
-          <p class="ie-group-title">导入</p>
-          <div class="dir-row">
-            <input type="text" class="dir-input" bind:value={importPath}
-              placeholder="CSV 文件完整路径"
-              disabled={ieSaving} />
-            <button class="btn-sm-secondary" onclick={doImport}
-              disabled={ieSaving || !importPath.trim()}>
-              {ieSaving && ieOp === 'import' ? '导入中…' : '导入'}
-            </button>
-          </div>
-          {#if importResult !== null}
-            <p class="ie-ok">✓ 已导入 {importResult.imported} 条
-              {#if importResult.skipped > 0}，跳过 {importResult.skipped} 条{/if}
-            </p>
-            {#if importResult.errors.length > 0}
-              <ul class="ie-errors">
-                {#each importResult.errors as err}<li>{err}</li>{/each}
-              </ul>
+            {#if vaultDirCustom}
+              <button class="btn-sm-secondary" onclick={restoreDefaultDir} disabled={dirSaving || status === 'Unlocked'}>
+                恢复默认
+              </button>
             {/if}
-          {/if}
-        </div>
+          </div>
+          <p class="settings-hint">更改目录需先锁定密码库；原文件将复制到新目录，旧文件保留（建议手动删除）。</p>
+          {#if dirError}<p class="error">{dirError}</p>{/if}
+        </section>
 
-        {#if ieError}<p class="error">{ieError}</p>{/if}
-      </section>
-      {/if}
+        {#if !settingsLockedOnly}
+        <section class="settings-section">
+          <h3 class="section-title">标签管理</h3>
+          {#if allTags.length === 0}
+            <p class="settings-hint">暂无标签。在条目编辑器中可为条目添加标签。</p>
+          {:else}
+            <div class="tag-chips">
+              {#each allTags as t}
+                <span class="tag-chip">{t}</span>
+              {/each}
+            </div>
+            <div class="row">
+              <select class="input select" bind:value={tagRenameOld} disabled={tagSaving}>
+                <option value="">选择要重命名的标签</option>
+                {#each allTags as t}<option value={t}>{t}</option>{/each}
+              </select>
+              <span class="arrow">→</span>
+              <input type="text" class="input" bind:value={tagRenameNew}
+                placeholder="新标签名" disabled={tagSaving} />
+              <button class="btn-sm-primary" onclick={applyTagRename}
+                disabled={tagSaving || !tagRenameOld || !tagRenameNew.trim()}>
+                重命名
+              </button>
+            </div>
+            <div class="row">
+              <select class="input select" bind:value={tagDeleteName} disabled={tagSaving}>
+                <option value="">选择要删除的标签</option>
+                {#each allTags as t}<option value={t}>{t}</option>{/each}
+              </select>
+              <button class="btn-sm-danger" onclick={applyTagDelete}
+                disabled={tagSaving || !tagDeleteName}>
+                删除
+              </button>
+            </div>
+          {/if}
+          {#if tagError}<p class="error">{tagError}</p>{/if}
+        </section>
+
+        <section class="settings-section">
+          <h3 class="section-title">导入 / 导出</h3>
+          <p class="settings-hint">支持 Bitwarden CSV 和 1Password CSV 格式。导出为明文，请妥善保管。</p>
+
+          <div class="row">
+            <span class="row-label">格式</span>
+            <select class="input select" bind:value={ieFormat} onchange={refreshExportPath} disabled={ieSaving}>
+              <option value="bitwarden">Bitwarden CSV</option>
+              <option value="onepassword">1Password CSV</option>
+            </select>
+          </div>
+
+          <div class="ie-group">
+            <p class="ie-group-title">导出</p>
+            <div class="row">
+              <input type="text" class="input" bind:value={exportPath}
+                placeholder="导出文件完整路径，如 C:\Users\you\Desktop\export.csv"
+                disabled={ieSaving} />
+              <button class="btn-sm-primary" onclick={doExport}
+                disabled={ieSaving || !exportPath.trim()}>
+                {ieSaving && ieOp === 'export' ? '导出中…' : '导出'}
+              </button>
+            </div>
+            {#if exportResult !== null}
+              <p class="ie-ok">已导出 {exportResult} 条条目</p>
+            {/if}
+          </div>
+
+          <div class="ie-group">
+            <p class="ie-group-title">导入</p>
+            <div class="row">
+              <input type="text" class="input" bind:value={importPath}
+                placeholder="CSV 文件完整路径"
+                disabled={ieSaving} />
+              <button class="btn-sm-secondary" onclick={doImport}
+                disabled={ieSaving || !importPath.trim()}>
+                {ieSaving && ieOp === 'import' ? '导入中…' : '导入'}
+              </button>
+            </div>
+            {#if importResult !== null}
+              <p class="ie-ok">已导入 {importResult.imported} 条
+                {#if importResult.skipped > 0}，跳过 {importResult.skipped} 条{/if}
+              </p>
+              {#if importResult.errors.length > 0}
+                <ul class="ie-errors">
+                  {#each importResult.errors as err}<li>{err}</li>{/each}
+                </ul>
+              {/if}
+            {/if}
+          </div>
+
+          {#if ieError}<p class="error">{ieError}</p>{/if}
+        </section>
+        {/if}
+      </div>
 
       <div class="settings-footer">
         <button class="btn-secondary" onclick={() => (showSettings = false)}>关闭</button>
@@ -745,348 +732,330 @@
 
 <style>
   :global(*, *::before, *::after) { box-sizing: border-box; }
-  /* Shared design tokens — mirror the literal values in component styles. */
-  :global(:root) {
-    --bg: #f8f9fa;
-    --panel: #ffffff;
-    --ink: #1e293b;
-    --ink-soft: #64748b;
-    --accent: #2563eb;
-    --accent-ink: #1d4ed8;
-    --line: #e2e8f0;
-    --danger: #dc2626;
-    --radius: 6px;
-    --shadow: 0 2px 12px rgba(15, 23, 42, .08);
-  }
+
   :global(body) {
     margin: 0;
-    font-family: system-ui, -apple-system, sans-serif;
+    font-family: -apple-system, 'Inter', system-ui, sans-serif;
     background: var(--bg);
     color: var(--ink);
     line-height: 1.5;
-    font-size: .9rem;
+    font-size: 14px;
+    -webkit-font-smoothing: antialiased;
   }
 
-  /* Auth screens — full-page dark background */
+  /* ---- Auth screens ---------------------------------------------------- */
   .center-screen {
     display: flex; align-items: center; justify-content: center;
     min-height: 100vh;
-    background: linear-gradient(135deg, #0f172a 0%, #1e293b 60%, #0f2444 100%);
+    background: linear-gradient(135deg, var(--navy-900) 0%, #1a1f3a 60%, var(--navy-800) 100%);
   }
+  .loading-text { color: #94a3b8; font-size: 14px; }
 
   .auth-card {
-    background: rgba(255, 255, 255, .97);
-    border: none;
-    border-radius: 16px;
-    padding: 2.75rem 2.25rem 2.25rem;
-    width: 23rem;
-    display: flex; flex-direction: column; gap: 1rem;
-    box-shadow: 0 24px 60px rgba(0, 0, 0, .45), 0 0 0 1px rgba(255,255,255,.06);
+    background: var(--panel);
+    border-radius: 20px;
+    padding: 40px;
+    width: 360px;
+    display: flex; flex-direction: column; gap: 16px;
+    box-shadow: var(--shadow-l);
   }
-
-  /* Brand mark above the form */
   .auth-brand {
-    display: flex; flex-direction: column; align-items: center; gap: .55rem;
-    margin-bottom: .25rem;
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+    margin-bottom: 8px;
   }
   .auth-logo-ring {
     width: 56px; height: 56px; border-radius: 16px;
-    background: linear-gradient(135deg, #2563eb, #1e3a8a);
+    background: linear-gradient(135deg, var(--accent), var(--navy-800));
     display: flex; align-items: center; justify-content: center;
-    box-shadow: 0 4px 16px rgba(37, 99, 235, .45);
-    font-size: 1.75rem;
+    box-shadow: 0 8px 24px rgba(79, 70, 229, .4);
+    color: #fff;
   }
   .auth-title {
-    margin: 0; font-size: 1.45rem; font-weight: 700;
-    color: #0f172a; letter-spacing: -.02em;
+    margin: 0; font-size: 22px; font-weight: 700; color: var(--ink);
+    letter-spacing: -.5px;
   }
   .auth-subtitle {
-    margin: 0; color: #64748b; font-size: .88rem; text-align: center;
+    margin: 0; color: var(--ink-3); font-size: 13px; text-align: center;
   }
-  .auth-footer { margin: .2rem 0 0; text-align: center; }
+  .auth-footer { margin: 4px 0 0; text-align: center; }
   .link-btn {
     background: none; border: none; cursor: pointer;
-    color: #64748b; font-size: .8rem; padding: .2rem .4rem; border-radius: 6px;
-    transition: color .1s;
+    color: var(--ink-3); font-size: 12px; padding: 4px 8px; border-radius: var(--radius-s);
+    transition: color .15s ease;
   }
-  .link-btn:hover { color: #2563eb; }
-  .link-btn:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
+  .link-btn:hover { color: var(--accent); }
+  .link-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-  .auth-card form { display: flex; flex-direction: column; gap: .65rem; }
+  .auth-card form { display: flex; flex-direction: column; gap: 12px; }
   .auth-card input {
-    padding: .6rem .75rem; border: 1.5px solid #e2e8f0;
-    border-radius: 8px; font-size: .95rem; outline: none;
-    background: #f8fafc; color: #0f172a;
-    transition: border-color .15s, box-shadow .15s, background .15s;
+    height: 42px; padding: 0 14px;
+    border: 1px solid var(--line-strong); border-radius: var(--radius-s);
+    font-size: 14px; outline: none; font-family: inherit;
+    background: var(--panel-soft); color: var(--ink);
+    transition: border-color .15s ease, box-shadow .15s ease, background .15s ease;
   }
   .auth-card input:focus {
-    border-color: #2563eb; background: #fff;
-    box-shadow: 0 0 0 3px rgba(37, 99, 235, .15);
+    border-color: var(--accent); background: var(--panel);
+    box-shadow: 0 0 0 3px rgba(79, 70, 229, .18);
   }
-  .auth-card input:disabled { opacity: .55; cursor: not-allowed; }
+  .auth-card input:disabled { opacity: .45; cursor: not-allowed; }
   .auth-card button[type=submit] {
-    margin-top: .25rem;
-    padding: .65rem .95rem;
-    background: linear-gradient(135deg, #2563eb, #1d4ed8);
-    color: #fff; border: none; border-radius: 8px; cursor: pointer;
-    font-size: .95rem; font-weight: 600; letter-spacing: .01em;
-    box-shadow: 0 2px 10px rgba(37, 99, 235, .35);
-    transition: opacity .15s, box-shadow .15s;
+    height: 44px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-hover));
+    color: #fff; border: none; border-radius: var(--radius); cursor: pointer;
+    font-size: 14px; font-weight: 600; font-family: inherit;
+    box-shadow: 0 4px 14px rgba(79, 70, 229, .3);
+    transition: opacity .15s ease, box-shadow .15s ease;
   }
-  .auth-card button[type=submit]:hover { opacity: .93; box-shadow: 0 4px 16px rgba(37, 99, 235, .45); }
-  .auth-card button[type=submit]:disabled { opacity: .55; cursor: not-allowed; box-shadow: none; }
-  .auth-card button[type=submit]:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
-  .error { color: #dc2626; font-size: .82rem; margin: 0; }
+  .auth-card button[type=submit]:hover { opacity: .93; box-shadow: 0 6px 18px rgba(79, 70, 229, .4); }
+  .auth-card button[type=submit]:disabled { opacity: .5; cursor: not-allowed; box-shadow: none; }
+  .auth-card button[type=submit]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .error { color: var(--danger); font-size: 12px; margin: 0; }
 
-  /* Inline banner for entry-level failures (replaces alert()) */
-  .action-error-banner {
-    position: absolute; top: .6rem; left: 50%; transform: translateX(-50%);
-    background: #fee2e2; color: #991b1b;
-    border: 1px solid #fca5a5; border-radius: 6px;
-    padding: .35rem .5rem .35rem .8rem;
-    display: flex; align-items: center; gap: .5rem;
-    font-size: .82rem; z-index: 50; max-width: 80%;
+  /* Strength bar */
+  .strength-bar { display: flex; align-items: center; gap: 8px; }
+  .strength-label { font-size: 11px; font-weight: 600; white-space: nowrap; width: 1.5rem; }
+  .strength-track {
+    flex: 1; height: 3px; background: var(--line); border-radius: 2px; overflow: hidden;
   }
-  .banner-close {
-    background: none; border: none; cursor: pointer;
-    color: #991b1b; font-size: .8rem; padding: 0 .2rem;
+  .strength-fill {
+    height: 100%; border-radius: 2px;
+    transition: width .25s ease, background .25s ease;
   }
 
-  /* Loading spinner shared by busy buttons */
+  /* ---- Spinner ---------------------------------------------------------- */
   .spinner {
-    display: inline-block; width: .8rem; height: .8rem;
-    border: 2px solid rgba(255,255,255,.45); border-top-color: #fff;
+    display: inline-block; width: 12px; height: 12px;
+    border: 2px solid rgba(255, 255, 255, .45); border-top-color: #fff;
     border-radius: 50%;
     animation: spin .7s linear infinite;
-    vertical-align: -2px; margin-right: .3rem;
+    vertical-align: -2px; margin-right: 6px;
   }
-  .spinner-dark {
-    border-color: rgba(255,255,255,.4); border-top-color: #fff;
-  }
+  .spinner-dark { border-color: rgba(255,255,255,.4); border-top-color: #fff; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
-  /* Password strength bar */
-  .strength-bar {
-    display: flex; align-items: center; gap: .5rem;
-  }
-  .strength-label { font-size: .78rem; font-weight: 600; white-space: nowrap; width: 1.5rem; }
-  .strength-track {
-    flex: 1; height: 4px; background: #e2e8f0; border-radius: 2px; overflow: hidden;
-  }
-  .strength-fill { height: 100%; border-radius: 2px; transition: width .25s, background .25s; }
-
-  /* Main layout */
-  .app-layout {
-    display: flex; flex-direction: column;
-    height: 100vh; overflow: hidden;
-  }
+  /* ---- App layout & topbar ---------------------------------------------- */
+  .app-layout { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
   .topbar {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 0 1rem; height: 46px;
-    background: #1e293b; color: #f1f5f9;
-    border-bottom: 1px solid rgba(255, 255, 255, .12);
+    display: flex; align-items: center; gap: 12px;
+    padding: 0 16px; height: 48px;
+    background: var(--navy-900); color: #f1f5f9;
+    border-bottom: 1px solid rgba(255, 255, 255, .08);
     flex-shrink: 0;
   }
   .logo {
-    display: flex; align-items: center; gap: .4rem;
-    font-weight: 600; font-size: .9rem; letter-spacing: .02em;
+    display: flex; align-items: center; gap: 8px;
+    font-weight: 700; font-size: 14px; letter-spacing: -.01em;
     color: #f1f5f9;
   }
   .logo-name { line-height: 1; }
-  .btn-lock {
-    background: rgba(255,255,255,.1); color: #f1f5f9; border: none;
-    padding: .3rem .75rem; border-radius: var(--radius); cursor: pointer; font-size: .95rem;
-    transition: background .1s;
+  .topbar-spacer { flex: 1; height: 100%; }
+  .topbar-actions { display: flex; gap: 8px; align-items: center; }
+  .topbar-btn {
+    background: rgba(255,255,255,.08); color: #c7d2f0;
+    border: 1px solid rgba(255,255,255,.1);
+    height: 32px; padding: 0 12px; border-radius: var(--radius-s);
+    cursor: pointer; font-size: 13px; font-family: inherit;
+    transition: background .15s ease;
   }
-  .btn-lock:hover { background: rgba(255,255,255,.18); }
-  .btn-lock:focus-visible { outline: 2px solid #93c5fd; outline-offset: 1px; }
-  .topbar-actions { display: flex; gap: .5rem; align-items: center; }
+  .topbar-btn:hover { background: rgba(255,255,255,.15); }
+  .topbar-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .topbar-btn-lock:hover { background: rgba(220, 38, 38, .35); border-color: rgba(220, 38, 38, .5); }
+
   .win-controls {
-    display: flex; align-items: center; gap: 0;
-    margin-left: .5rem;
+    display: flex; align-items: center; gap: 2px;
+    margin-left: 8px;
     border-left: 1px solid rgba(255,255,255,.12);
-    padding-left: .5rem;
+    padding-left: 8px;
   }
   .win-btn {
     background: none; border: none; cursor: pointer;
-    color: #94a3b8; font-size: .78rem;
-    width: 28px; height: 28px; border-radius: 4px;
+    color: #94a3b8; font-size: 11px;
+    width: 28px; height: 28px; border-radius: 6px;
     display: flex; align-items: center; justify-content: center;
-    transition: background .1s, color .1s;
-    -webkit-app-region: no-drag;
+    transition: background .15s ease, color .15s ease;
   }
-  .win-btn:hover { background: rgba(255,255,255,.12); color: #f1f5f9; }
-  .win-close:hover { background: #dc2626; color: #fff; }
+  .win-btn:hover { background: rgba(255,255,255,.14); color: #f1f5f9; }
+  .win-close:hover { background: var(--danger); color: #fff; }
 
-  /* Settings modal */
+  .workspace { display: flex; flex: 1; overflow: hidden; }
+  .right-panel {
+    flex: 1; display: flex; overflow: hidden;
+    background: var(--panel); position: relative;
+  }
+
+  .action-error-banner {
+    position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+    background: var(--danger); color: #fff;
+    border-radius: var(--radius-s);
+    padding: 6px 8px 6px 14px;
+    display: flex; align-items: center; gap: 8px;
+    font-size: 13px; z-index: 50; max-width: 80%;
+    box-shadow: var(--shadow);
+  }
+  .banner-close {
+    background: none; border: none; cursor: pointer;
+    color: #fff; padding: 2px; display: flex; align-items: center;
+  }
+
+  .empty-state {
+    flex: 1; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 12px;
+    color: var(--ink-4); font-size: 14px;
+  }
+  .empty-glyph { opacity: .3; color: var(--ink-3); display: flex; }
+
+  /* ---- Settings modal ---------------------------------------------------- */
   .modal-overlay {
     position: fixed; inset: 0;
-    background: rgba(15, 23, 42, .45);
-    backdrop-filter: blur(2px);
+    background: rgba(11, 18, 32, .5);
+    backdrop-filter: blur(3px);
     display: flex; align-items: center; justify-content: center;
     z-index: 100;
   }
   .modal-card {
-    background: var(--panel); border-radius: 10px;
-    padding: 1.75rem 1.9rem; width: 22rem;
-    display: flex; flex-direction: column; gap: .9rem;
-    box-shadow: 0 8px 30px rgba(0,0,0,.2);
+    background: var(--panel); border-radius: var(--radius-l);
+    display: flex; flex-direction: column;
+    box-shadow: var(--shadow-l);
   }
-  .modal-card h2 { margin: 0; font-size: 1.1rem; color: #1e293b; }
+  .modal-card h2 { margin: 0; font-size: 16px; font-weight: 700; color: var(--ink); }
 
-  /* Settings modal — multi-section layout */
   .settings-card {
-    width: 36rem; max-width: 94vw; max-height: 86vh; overflow-y: auto; gap: 1rem;
-    scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent;
+    width: 540px; max-width: 94vw; max-height: 88vh; padding: 32px;
+    scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;
   }
-  .settings-card::-webkit-scrollbar { width: 7px; }
-  .settings-card::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
   .settings-header {
-    display: flex; align-items: center; justify-content: space-between; flex-shrink: 0;
-    padding-bottom: .6rem; border-bottom: 1px solid #e2e8f0; margin-bottom: .1rem;
+    display: flex; align-items: center; justify-content: space-between;
+    flex-shrink: 0; padding-bottom: 16px;
+    border-bottom: 1px solid var(--line);
   }
   .btn-icon-sm {
     background: none; border: none; cursor: pointer;
-    color: #94a3b8; font-size: 1rem; padding: .2rem .4rem; border-radius: 6px;
+    color: var(--ink-4); padding: 6px; border-radius: var(--radius-s);
+    display: flex; align-items: center;
+    transition: background .15s ease, color .15s ease;
   }
-  .btn-icon-sm:hover { background: #f1f5f9; color: #374151; }
+  .btn-icon-sm:hover { background: var(--bg); color: var(--ink-2); }
+
+  .settings-body {
+    display: flex; flex-direction: column; gap: 0;
+    overflow-y: auto; flex: 1; min-height: 0;
+    scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;
+  }
+  .settings-body::-webkit-scrollbar { width: 7px; }
+  .settings-body::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 4px; }
+
   .settings-section {
-    background: #f8fafc; border: none; border-radius: 10px;
-    padding: 1rem 1.15rem;
-    display: flex; flex-direction: column; gap: .7rem;
+    padding: 24px 0;
+    display: flex; flex-direction: column; gap: 12px;
+    border-bottom: 1px solid var(--line);
   }
+  .settings-section:last-of-type { border-bottom: none; }
   .section-title {
-    margin: 0; font-size: .8rem; color: #334155; font-weight: 700;
-    display: flex; align-items: center; gap: .4rem;
+    margin: 0; font-size: 12px; font-weight: 700; color: var(--ink-3);
+    text-transform: uppercase; letter-spacing: .08em;
   }
-  .section-title::before {
-    content: ''; width: 3px; height: 13px; border-radius: 2px;
-    background: var(--accent); flex-shrink: 0;
+  .settings-desc { margin: 0; font-size: 13px; color: var(--ink-2); line-height: 1.6; }
+  .settings-hint { margin: 0; font-size: 12px; color: var(--ink-4); line-height: 1.6; }
+  .settings-warn {
+    margin: 0; font-size: 12px; color: var(--warn-ink);
+    background: var(--warn-soft); border-radius: var(--radius-s);
+    padding: 8px 12px;
   }
-  .settings-label { display: flex; flex-direction: column; gap: .25rem; font-size: .82rem; }
-  .settings-label > span { color: #374151; font-weight: 600; }
-  .settings-desc { margin: 0; font-size: .8rem; color: #475569; line-height: 1.5; }
   .dir-path {
-    font-family: ui-monospace, monospace; font-size: .74rem;
-    background: #e2e8f0; padding: .12rem .4rem; border-radius: 4px;
+    font-family: ui-monospace, monospace; font-size: 12px;
+    background: var(--bg); padding: 2px 6px; border-radius: 4px;
     word-break: break-all;
   }
   .badge-custom, .badge-default {
-    font-size: .7rem; padding: .05rem .4rem; border-radius: 999px;
-    margin-left: .3rem; white-space: nowrap;
+    font-size: 11px; padding: 2px 8px; border-radius: 999px;
+    margin-left: 6px; white-space: nowrap;
   }
-  .badge-custom { background: #fef3c7; color: #92400e; }
-  .badge-default { background: #e2e8f0; color: #64748b; }
-  .settings-hint { margin: 0; font-size: .75rem; color: #94a3b8; line-height: 1.5; }
-  .settings-warn {
-    margin: 0; font-size: .78rem; color: #92400e;
-    background: #fef9c3; border: 1px solid #fde68a;
-    border-radius: 6px; padding: .35rem .6rem;
+  .badge-custom { background: var(--warn-soft); color: var(--warn-ink); }
+  .badge-default { background: var(--bg); color: var(--ink-3); }
+
+  .row {
+    display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
   }
-  /* Rows that pack inputs + buttons — wrap so buttons don't overflow */
-  .dir-row, .tag-row, .ie-format-row {
-    display: flex; gap: .45rem; align-items: center; flex-wrap: wrap;
-  }
-  .dir-input {
-    flex: 1 1 12rem; min-width: 0; padding: .38rem .55rem;
-    border: 1px solid #cbd5e1; border-radius: 6px;
-    font-size: .82rem; outline: none; background: #fff;
-    transition: border-color .1s;
-  }
-  .dir-input:focus { border-color: #2563eb; box-shadow: 0 0 0 2px rgba(37,99,235,.12); }
-  .btn-sm-primary {
-    flex-shrink: 0; padding: .38rem .85rem; background: #2563eb; color: #fff; border: none;
-    border-radius: 6px; cursor: pointer; font-size: .8rem; white-space: nowrap;
-    transition: background .1s;
-  }
-  .btn-sm-primary:hover:not(:disabled) { background: #1d4ed8; }
-  .btn-sm-primary:disabled { opacity: .45; cursor: not-allowed; }
-  .btn-sm-secondary {
-    flex-shrink: 0; padding: .38rem .85rem; background: #fff; color: #374151;
-    border: 1px solid #cbd5e1; border-radius: 6px; cursor: pointer;
-    font-size: .8rem; white-space: nowrap; transition: background .1s;
-  }
-  .btn-sm-secondary:hover:not(:disabled) { background: #f1f5f9; }
-  .btn-sm-secondary:disabled { opacity: .45; cursor: not-allowed; }
-  .btn-sm-danger {
-    flex-shrink: 0; padding: .38rem .85rem; background: #fff; color: #dc2626;
-    border: 1px solid #fca5a5; border-radius: 6px; cursor: pointer;
-    font-size: .8rem; white-space: nowrap; transition: background .1s;
-  }
-  .btn-sm-danger:hover:not(:disabled) { background: #fee2e2; }
-  .btn-sm-danger:disabled { opacity: .45; cursor: not-allowed; }
-  .tag-chips { display: flex; flex-wrap: wrap; gap: .3rem; }
-  .tag-chip {
-    background: #e0e7ff; color: #3730a3; padding: .12rem .5rem; border-radius: 999px;
-    font-size: .75rem; font-weight: 500;
-  }
-  .tag-select {
-    flex: 1 1 8rem; min-width: 0; padding: .35rem .45rem;
-    border: 1px solid #cbd5e1; border-radius: 6px;
-    font-size: .8rem; background: #fff; outline: none; cursor: pointer;
-  }
-  .tag-select:focus { border-color: #2563eb; }
-  .arrow { color: #94a3b8; font-size: .85rem; flex-shrink: 0; }
-  .tag-input-sm {
-    flex: 1 1 7rem; min-width: 0; padding: .35rem .5rem;
-    border: 1px solid #cbd5e1; border-radius: 6px;
-    font-size: .8rem; outline: none; background: #fff;
-  }
-  .tag-input-sm:focus { border-color: #2563eb; }
-  .settings-footer { display: flex; justify-content: flex-end; padding-top: .2rem; }
-  .ie-format-row { align-items: center; gap: .6rem; }
-  .ie-label { font-size: .82rem; font-weight: 600; color: #374151; white-space: nowrap; }
-  .ie-group { display: flex; flex-direction: column; gap: .45rem; }
-  .ie-group-title {
-    margin: 0; font-size: .78rem; font-weight: 600; color: #64748b;
-    padding-bottom: .2rem; border-bottom: 1px solid #e2e8f0;
-  }
-  .ie-ok { margin: 0; font-size: .8rem; color: #16a34a; }
-  .ie-errors {
-    margin: .2rem 0 0 0; padding-left: 1.2rem; list-style: disc;
-    font-size: .75rem; color: #b45309; max-height: 6rem; overflow-y: auto;
-  }
-  .modal-card form { display: flex; flex-direction: column; gap: .8rem; }
-  .modal-card label { display: flex; flex-direction: column; gap: .25rem; font-size: .85rem; }
-  .modal-card label > span { color: #374151; font-weight: 600; }
-  .modal-card input {
-    padding: .42rem .6rem; border: 1px solid #cbd5e1;
-    border-radius: var(--radius); font-size: .9rem; outline: none;
+  .row-label { font-size: 12px; font-weight: 600; color: var(--ink-2); white-space: nowrap; }
+  .input {
+    flex: 1 1 12rem; min-width: 0; height: 36px; padding: 0 12px;
+    border: 1px solid var(--line-strong); border-radius: var(--radius-s);
+    font-size: 13px; outline: none; font-family: inherit;
     background: var(--panel); color: var(--ink);
-    transition: border-color .1s, box-shadow .1s;
+    transition: border-color .15s ease, box-shadow .15s ease;
   }
-  .modal-card input:focus {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 2px rgba(37, 99, 235, .18);
+  .input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(79, 70, 229, .18); }
+  .input:disabled { opacity: .45; cursor: not-allowed; }
+  .input.select { cursor: pointer; flex: 0 1 10rem; }
+
+  .field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 600; color: var(--ink-2); }
+  .settings-section form { display: flex; flex-direction: column; gap: 12px; }
+  .settings-section form input {
+    height: 36px; padding: 0 12px;
+    border: 1px solid var(--line-strong); border-radius: var(--radius-s);
+    font-size: 13px; outline: none; font-family: inherit;
+    background: var(--panel); color: var(--ink);
+    transition: border-color .15s ease, box-shadow .15s ease;
   }
-  .modal-actions { display: flex; gap: .6rem; }
+  .settings-section form input:focus {
+    border-color: var(--accent); box-shadow: 0 0 0 3px rgba(79, 70, 229, .18);
+  }
+  .section-actions { display: flex; gap: 8px; }
+
   .btn-primary {
     background: var(--accent); color: #fff; border: none;
-    padding: .42rem .95rem; border-radius: var(--radius); cursor: pointer; font-size: .9rem;
-    transition: background .1s;
+    height: 36px; padding: 0 20px; border-radius: var(--radius-s);
+    cursor: pointer; font-size: 13px; font-weight: 600; font-family: inherit;
+    transition: background .15s ease;
   }
-  .btn-primary:hover { background: var(--accent-ink); }
-  .btn-primary:disabled { background: #93c5fd; cursor: not-allowed; opacity: .6; }
+  .btn-primary:hover { background: var(--accent-hover); }
+  .btn-primary:disabled { opacity: .5; cursor: not-allowed; }
   .btn-primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .btn-secondary {
-    background: var(--panel); border: 1px solid #cbd5e1; color: #374151;
-    padding: .42rem .95rem; border-radius: var(--radius); cursor: pointer; font-size: .9rem;
-    transition: background .1s;
+    background: var(--panel); border: 1px solid var(--line-strong); color: var(--ink-2);
+    height: 36px; padding: 0 16px; border-radius: var(--radius-s);
+    cursor: pointer; font-size: 13px; font-family: inherit;
+    transition: background .15s ease;
   }
-  .btn-secondary:hover { background: #f1f5f9; }
-  .btn-secondary:disabled { cursor: not-allowed; opacity: .6; }
-  .btn-secondary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .workspace {
-    display: flex; flex: 1; overflow: hidden;
+  .btn-secondary:hover { background: var(--bg); }
+  .btn-secondary:disabled { cursor: not-allowed; opacity: .45; }
+
+  .btn-sm-primary, .btn-sm-secondary, .btn-sm-danger {
+    flex-shrink: 0; height: 36px; padding: 0 16px;
+    border-radius: var(--radius-s); cursor: pointer;
+    font-size: 13px; font-family: inherit; white-space: nowrap;
+    transition: background .15s ease;
   }
-  .right-panel {
-    flex: 1; display: flex; overflow: hidden;
-    background: var(--panel);
+  .btn-sm-primary { background: var(--accent); color: #fff; border: none; }
+  .btn-sm-primary:hover:not(:disabled) { background: var(--accent-hover); }
+  .btn-sm-secondary { background: var(--panel); color: var(--ink-2); border: 1px solid var(--line-strong); }
+  .btn-sm-secondary:hover:not(:disabled) { background: var(--bg); }
+  .btn-sm-danger { background: var(--panel); color: var(--danger); border: 1px solid #fca5a5; }
+  .btn-sm-danger:hover:not(:disabled) { background: var(--danger-soft); }
+  .btn-sm-primary:disabled, .btn-sm-secondary:disabled, .btn-sm-danger:disabled {
+    opacity: .45; cursor: not-allowed;
   }
-  .empty-state {
-    flex: 1; display: flex; flex-direction: column;
-    align-items: center; justify-content: center; gap: .5rem;
-    color: #9ca3af; font-size: .9rem;
+
+  .arrow { color: var(--ink-4); flex-shrink: 0; }
+  .tag-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tag-chip {
+    background: var(--accent-soft); color: var(--accent-ink);
+    padding: 3px 10px; border-radius: 999px;
+    font-size: 12px; font-weight: 500;
   }
-  .empty-glyph { font-size: 2.4rem; opacity: .35; line-height: 1; }
+  .settings-footer {
+    display: flex; justify-content: flex-end; padding-top: 20px;
+    border-top: 1px solid var(--line);
+  }
+
+  .ie-group { display: flex; flex-direction: column; gap: 8px; }
+  .ie-group-title {
+    margin: 0; font-size: 12px; font-weight: 700; color: var(--ink-3);
+  }
+  .ie-ok { margin: 0; font-size: 12px; color: var(--success); }
+  .ie-errors {
+    margin: 4px 0 0; padding-left: 18px; list-style: disc;
+    font-size: 12px; color: var(--warn-ink); max-height: 96px; overflow-y: auto;
+  }
 </style>
