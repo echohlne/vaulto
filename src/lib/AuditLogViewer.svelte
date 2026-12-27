@@ -250,7 +250,6 @@
   }
   .col-ts     { width: 11rem; }
   .col-action { width: 8rem; }
-  .col-detail { }
   .log-row { border-bottom: 1px solid #f1f5f9; }
   .log-row:last-child { border-bottom: none; }
   .log-row:hover { background: #f8f9fa; }
