@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, type AuditLog, formatTs } from './api';
+  import { api, type AuditLog, formatTs, localDayStart, localDayEnd } from './api';
   import Icon from './Icon.svelte';
 
   let { onClose }: { onClose: () => void } = $props();
@@ -10,7 +10,7 @@
   let filterAction = $state('all');
   let filterDateFrom = $state('');
   let filterDateTo = $state('');
-  const PAGE_SIZE = 20;
+  let pageSize = $state(20);
   let page = $state(1);
 
   function actionLabel(code: string): string {
@@ -43,15 +43,6 @@
       .map(a => ({ value: a, label: actionLabel(a) })),
   ]);
 
-  function localDayStart(s: string): number {
-    const [y, m, d] = s.split('-').map(Number);
-    return new Date(y, m - 1, d).getTime();
-  }
-  function localDayEnd(s: string): number {
-    const [y, m, d] = s.split('-').map(Number);
-    return new Date(y, m - 1, d, 23, 59, 59, 999).getTime();
-  }
-
   let filtered = $derived.by(() => {
     let result = [...logs].reverse();
     if (filterAction !== 'all') result = result.filter(l => l.action === filterAction);
@@ -72,10 +63,10 @@
     return result;
   });
 
-  let totalPages = $derived(Math.max(1, Math.ceil(filtered.length / PAGE_SIZE)));
-  let pageLogs = $derived(filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE));
+  let totalPages = $derived(Math.max(1, Math.ceil(filtered.length / pageSize)));
+  let pageLogs = $derived(filtered.slice((page - 1) * pageSize, page * pageSize));
 
-  $effect(() => { filterAction; filterDateFrom; filterDateTo; page = 1; });
+  $effect(() => { filterAction; filterDateFrom; filterDateTo; pageSize; page = 1; });
 
   $effect(() => {
     api.listAuditLogs().then(result => {
@@ -157,6 +148,11 @@
           <button class="page-btn" disabled={page >= totalPages} onclick={() => page++}>
             <Icon name="chevright" size={14} />
           </button>
+          <select class="page-size-select" bind:value={pageSize} title="每页条数">
+            <option value={20}>20条/页</option>
+            <option value={50}>50条/页</option>
+            <option value={100}>100条/页</option>
+          </select>
         </div>
       {:else}
         <p class="page-info-simple">共 {filtered.length} 条记录</p>
@@ -271,6 +267,12 @@
   }
   .page-btn:hover:not(:disabled) { background: var(--bg); border-color: var(--accent); color: var(--accent); }
   .page-btn:disabled { opacity: .4; cursor: not-allowed; }
+  .page-size-select {
+    height: 28px; padding: 0 6px;
+    border: 1px solid var(--line-strong); border-radius: var(--radius-s);
+    font-size: 12px; font-family: inherit;
+    background: var(--panel); color: var(--ink-2); outline: none; cursor: pointer;
+  }
   .page-info { font-size: 13px; color: var(--ink-3); }
   .page-info-simple { font-size: 12px; color: var(--ink-4); margin: 0; text-align: right; flex-shrink: 0; }
 

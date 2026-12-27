@@ -20,6 +20,7 @@ pub mod audit {
     pub const TAG_DELETED: &str = "tag_deleted";
     pub const EXPORTED: &str = "exported";
     pub const IMPORTED: &str = "imported";
+    pub const BACKUP_CREATED: &str = "backup_created";
 
     /// User-facing label for an action code; unknown codes fall back to the
     /// raw code so new actions stay visible even before a label is added.
@@ -40,6 +41,7 @@ pub mod audit {
             TAG_DELETED => "删除标签",
             EXPORTED => "导出条目",
             IMPORTED => "导入条目",
+            BACKUP_CREATED => "自动备份",
             _ => return action.to_string(),
         };
         s.to_string()

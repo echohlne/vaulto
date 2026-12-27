@@ -65,6 +65,84 @@ pub fn run() {
                 }
             });
 
+            // Background thread: scheduled backups (#6). Checks every 10
+            // minutes whether the configured interval has elapsed; when due,
+            // copies vault.enc to a timestamped sibling (retention: 7).
+            {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(Duration::from_secs(600));
+                    if !vault::backup_due() {
+                        continue;
+                    }
+                    match vault::run_scheduled_backup() {
+                        Ok(name) if !name.is_empty() => {
+                            let state = handle.state::<AppState>();
+                            let _ = commands::lock_inner(&state)
+                                .session
+                                .as_mut()
+                                .map(|s| {
+                                    let _ = s.log_event(
+                                        entry::audit::BACKUP_CREATED,
+                                        &format!("定时备份：{name}"),
+                                    );
+                                });
+                        }
+                        Ok(_) => {}
+                        Err(e) => eprintln!("scheduled backup failed: {e}"),
+                    }
+                });
+            }
+
+            // System tray (#11): show/hide the window, lock the vault, quit.
+            {
+                use tauri::menu::{Menu, MenuItem};
+                use tauri::tray::TrayIconBuilder;
+
+                let app_handle = app.handle().clone();
+                let show = MenuItem::with_id(&app_handle, "show", "显示主窗口", true, None::<&str>)?;
+                let lock = MenuItem::with_id(&app_handle, "lock", "锁定密码库", true, None::<&str>)?;
+                let quit = MenuItem::with_id(&app_handle, "quit", "退出 Vaulto", true, None::<&str>)?;
+                let menu = Menu::with_items(&app_handle, &[&show, &lock, &quit])?;
+
+                let tray_handle = app.handle().clone();
+                TrayIconBuilder::with_id("main")
+                    .icon(app.default_window_icon().unwrap().clone())
+                    .tooltip("Vaulto")
+                    .menu(&menu)
+                    .show_menu_on_left_click(true)
+                    .on_menu_event(move |tray_app, event| {
+                        match event.id.as_ref() {
+                            "show" => {
+                                if let Some(win) = tray_app.get_webview_window("main") {
+                                    let _ = win.show();
+                                    let _ = win.set_focus();
+                                }
+                            }
+                            "lock" => {
+                                let state = tray_app.state::<AppState>();
+                                {
+                                    let mut inner = commands::lock_inner(&state);
+                                    if let Some(ref mut session) = inner.session {
+                                        let _ = session.log_event(
+                                            entry::audit::LOCKED,
+                                            "从托盘锁定",
+                                        );
+                                    }
+                                    inner.session = None;
+                                }
+                                commands::clear_clipboard_guard(&state);
+                                events::emit(&tray_handle, events::VAULT_LOCKED);
+                            }
+                            "quit" => {
+                                tray_app.exit(0);
+                            }
+                            _ => {}
+                        }
+                    })
+                    .build(&app_handle)?;
+            }
+
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -104,6 +182,9 @@ pub fn run() {
             commands::io::default_export_path,
             commands::io::export_vault,
             commands::io::import_vault,
+            commands::io::get_backup_interval,
+            commands::io::set_backup_interval,
+            commands::io::run_backup_now,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

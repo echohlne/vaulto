@@ -172,3 +172,30 @@ pub async fn import_vault(
         errors,
     })
 }
+
+// ---------------------------------------------------------------------------
+// Scheduled backup commands (#6)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn get_backup_interval() -> u64 {
+    crate::vault::get_backup_interval().unwrap_or(0)
+}
+
+#[tauri::command]
+pub fn set_backup_interval(secs: u64) -> Result<(), AppError> {
+    let v = if secs == 0 { None } else { Some(secs) };
+    crate::vault::set_backup_interval(v).map_err(AppError::Io)
+}
+
+#[tauri::command]
+pub fn run_backup_now(state: State<AppState>) -> Result<String, AppError> {
+    let name = crate::vault::run_scheduled_backup().map_err(AppError::Io)?;
+    if !name.is_empty() {
+        // Best-effort audit log — ignore persist errors for backup events.
+        let _ = with_session(&state, |s| {
+            s.log_event(crate::entry::audit::BACKUP_CREATED, &format!("手动备份：{name}"))
+        });
+    }
+    Ok(name)
+}

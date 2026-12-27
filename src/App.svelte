@@ -95,46 +95,6 @@
     }
   }
 
-  // ---- Tag management ------------------------------------------------------
-  let tagRenameOld = $state('');
-  let tagRenameNew = $state('');
-  let tagDeleteName = $state('');
-  let tagError = $state('');
-  let tagSaving = $state(false);
-
-  let allTags = $derived(Array.from(new Set(entries.flatMap(e => e.tags ?? []))).sort());
-
-  async function applyTagRename() {
-    tagError = '';
-    if (!tagRenameOld.trim() || !tagRenameNew.trim()) { tagError = '请填写原标签和新标签'; return; }
-    tagSaving = true;
-    try {
-      await api.renameTag(tagRenameOld.trim(), tagRenameNew.trim());
-      tagRenameOld = ''; tagRenameNew = '';
-      await loadEntries();
-    } catch (e) {
-      tagError = errMsg(e);
-    } finally {
-      tagSaving = false;
-    }
-  }
-
-  async function applyTagDelete() {
-    tagError = '';
-    if (!tagDeleteName.trim()) { tagError = '请填写要删除的标签'; return; }
-    if (!confirm(`确认删除标签「${tagDeleteName}」？它将从所有条目移除。`)) return;
-    tagSaving = true;
-    try {
-      await api.deleteTag(tagDeleteName.trim());
-      tagDeleteName = '';
-      await loadEntries();
-    } catch (e) {
-      tagError = errMsg(e);
-    } finally {
-      tagSaving = false;
-    }
-  }
-
   // ---- Import / Export -------------------------------------------------------
   let ieFormat = $state('bitwarden');
   let exportPath = $state('');
@@ -323,7 +283,7 @@
   function openSettings() {
     settingsLockedOnly = false;
     oldPw = ''; newPw = ''; newPw2 = ''; pwError = '';
-    dirError = ''; tagError = '';
+    dirError = '';
     ieError = ''; exportResult = null; importResult = null;
     loadVaultDir();
     refreshExportPath();
@@ -493,9 +453,6 @@
         </button>
       </form>
       {#if error}<p class="error">{error}</p>{/if}
-      <p class="auth-footer">
-        <button class="link-btn" onclick={openStorageSettings}>存储目录设置</button>
-      </p>
     </div>
   </div>
 
@@ -627,43 +584,6 @@
 
         {#if !settingsLockedOnly}
         <section class="settings-section">
-          <h3 class="section-title">标签管理</h3>
-          {#if allTags.length === 0}
-            <p class="settings-hint">暂无标签。在条目编辑器中可为条目添加标签。</p>
-          {:else}
-            <div class="tag-chips">
-              {#each allTags as t}
-                <span class="tag-chip">{t}</span>
-              {/each}
-            </div>
-            <div class="row">
-              <select class="input select" bind:value={tagRenameOld} disabled={tagSaving}>
-                <option value="">选择要重命名的标签</option>
-                {#each allTags as t}<option value={t}>{t}</option>{/each}
-              </select>
-              <span class="arrow">→</span>
-              <input type="text" class="input" bind:value={tagRenameNew}
-                placeholder="新标签名" disabled={tagSaving} />
-              <button class="btn-sm-primary" onclick={applyTagRename}
-                disabled={tagSaving || !tagRenameOld || !tagRenameNew.trim()}>
-                重命名
-              </button>
-            </div>
-            <div class="row">
-              <select class="input select" bind:value={tagDeleteName} disabled={tagSaving}>
-                <option value="">选择要删除的标签</option>
-                {#each allTags as t}<option value={t}>{t}</option>{/each}
-              </select>
-              <button class="btn-sm-danger" onclick={applyTagDelete}
-                disabled={tagSaving || !tagDeleteName}>
-                删除
-              </button>
-            </div>
-          {/if}
-          {#if tagError}<p class="error">{tagError}</p>{/if}
-        </section>
-
-        <section class="settings-section">
           <h3 class="section-title">导入 / 导出</h3>
           <p class="settings-hint">支持 Bitwarden CSV 和 1Password CSV 格式。导出为明文，请妥善保管。</p>
 
@@ -777,14 +697,6 @@
   .auth-subtitle {
     margin: 0; color: var(--ink-3); font-size: 13px; text-align: center;
   }
-  .auth-footer { margin: 4px 0 0; text-align: center; }
-  .link-btn {
-    background: none; border: none; cursor: pointer;
-    color: var(--ink-3); font-size: 12px; padding: 4px 8px; border-radius: var(--radius-s);
-    transition: color .15s ease;
-  }
-  .link-btn:hover { color: var(--accent); }
-  .link-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
   .auth-card form { display: flex; flex-direction: column; gap: 12px; }
   .auth-card input {
@@ -1021,7 +933,7 @@
   .btn-secondary:hover { background: var(--bg); }
   .btn-secondary:disabled { cursor: not-allowed; opacity: .45; }
 
-  .btn-sm-primary, .btn-sm-secondary, .btn-sm-danger {
+  .btn-sm-primary, .btn-sm-secondary {
     flex-shrink: 0; height: 36px; padding: 0 16px;
     border-radius: var(--radius-s); cursor: pointer;
     font-size: 13px; font-family: inherit; white-space: nowrap;
@@ -1031,18 +943,8 @@
   .btn-sm-primary:hover:not(:disabled) { background: var(--accent-hover); }
   .btn-sm-secondary { background: var(--panel); color: var(--ink-2); border: 1px solid var(--line-strong); }
   .btn-sm-secondary:hover:not(:disabled) { background: var(--bg); }
-  .btn-sm-danger { background: var(--panel); color: var(--danger); border: 1px solid #fca5a5; }
-  .btn-sm-danger:hover:not(:disabled) { background: var(--danger-soft); }
-  .btn-sm-primary:disabled, .btn-sm-secondary:disabled, .btn-sm-danger:disabled {
+  .btn-sm-primary:disabled, .btn-sm-secondary:disabled {
     opacity: .45; cursor: not-allowed;
-  }
-
-  .arrow { color: var(--ink-4); flex-shrink: 0; }
-  .tag-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-  .tag-chip {
-    background: var(--accent-soft); color: var(--accent-ink);
-    padding: 3px 10px; border-radius: 999px;
-    font-size: 12px; font-weight: 500;
   }
   .settings-footer {
     display: flex; justify-content: flex-end; padding-top: 20px;

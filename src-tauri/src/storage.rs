@@ -15,6 +15,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Serialize, Deserialize, Default)]
 pub struct VaultoConfig {
     pub vault_dir: Option<String>,
+    /// Scheduled backup interval in seconds (None / 0 = off).
+    /// Allowed values: 86400 (1d), 259200 (3d), 604800 (1w), 2592000 (30d).
+    #[serde(default)]
+    pub backup_every_secs: Option<u64>,
 }
 
 fn app_base() -> PathBuf {

@@ -292,7 +292,7 @@
     font-size: 12px; font-weight: 500;
   }
 
-  .field-value { color: var(--ink); flex: 1; }
+  .field-value { color: var(--ink); flex: 0 1 auto; }
   .totp-hint { font-size: 13px; color: var(--ink-3); font-style: italic; }
 
   .dd-pw { flex-wrap: wrap; gap: 10px; }

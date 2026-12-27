@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatTs, errMsg, errCode } from './api';
+import { formatTs, errMsg, errCode, localDayStart, localDayEnd } from './api';
 
 describe('formatTs', () => {
   it('parses unix: epoch seconds into local time', () => {
@@ -66,5 +66,33 @@ describe('errCode — structured error (N1)', () => {
     expect(errCode('some string')).toBe('');
     expect(errCode(new Error('x'))).toBe('');
     expect(errCode(null)).toBe('');
+  });
+});
+
+describe('localDayStart / localDayEnd', () => {
+  it('parses YYYY-MM-DD as local midnight', () => {
+    const d = new Date(localDayStart('2026-12-18'));
+    expect(d.getFullYear()).toBe(2026);
+    expect(d.getMonth()).toBe(11); // 0-indexed
+    expect(d.getDate()).toBe(18);
+    expect(d.getHours()).toBe(0);
+    expect(d.getMinutes()).toBe(0);
+  });
+
+  it('localDayEnd is 23:59:59.999 of the same day', () => {
+    const d = new Date(localDayEnd('2026-12-18'));
+    expect(d.getDate()).toBe(18);
+    expect(d.getHours()).toBe(23);
+    expect(d.getMinutes()).toBe(59);
+    expect(d.getSeconds()).toBe(59);
+  });
+
+  it('end is strictly after start of the same day', () => {
+    expect(localDayEnd('2026-12-18')).toBeGreaterThan(localDayStart('2026-12-18'));
+  });
+
+  it('returns 0 / Infinity for invalid input', () => {
+    expect(localDayStart('invalid')).toBe(0);
+    expect(localDayEnd('bad')).toBe(Infinity);
   });
 });

@@ -24,7 +24,8 @@ pub use entries::{
 #[allow(unused_imports)]
 pub use io::{
     default_export_path, export_vault, get_vault_location, import_vault, list_audit_logs,
-    reset_vault_location, set_vault_location,
+    reset_vault_location, set_vault_location, get_backup_interval, set_backup_interval,
+    run_backup_now,
 };
 #[allow(unused_imports)]
 pub use lifecycle::{

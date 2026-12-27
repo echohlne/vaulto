@@ -10,7 +10,7 @@ use crate::events;
 /// Humanize a cooldown in seconds for error copy ("5 分钟" / "90 秒").
 fn fmt_wait(secs: u64) -> String {
     if secs >= 60 {
-        format!("{} 分钟", (secs + 59) / 60)
+        format!("{} 分钟", secs.div_ceil(60))
     } else {
         format!("{secs} 秒")
     }

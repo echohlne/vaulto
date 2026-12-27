@@ -113,10 +113,6 @@ export const api = {
     invoke("set_vault_location", { newDir, deleteOld }),
   resetVaultLocation: (deleteCustom: boolean): Promise<void> =>
     invoke("reset_vault_location", { deleteCustom }),
-  renameTag: (old: string, newTag: string): Promise<void> =>
-    invoke("rename_tag", { old, new: newTag }),
-  deleteTag: (tag: string): Promise<void> =>
-    invoke("delete_tag", { tag }),
   defaultExportPath: (format: string): Promise<string> =>
     invoke("default_export_path", { format }),
   exportVault: (format: string, path: string, overwrite = false): Promise<number> =>
@@ -124,6 +120,20 @@ export const api = {
   importVault: (format: string, path: string): Promise<ImportResult> =>
     invoke("import_vault", { format, path }),
 };
+
+/** Parse a YYYY-MM-DD string as local midnight (not UTC). */
+export function localDayStart(s: string): number {
+  const [y, m, d] = s.split('-').map(Number);
+  if (isNaN(y) || isNaN(m) || isNaN(d)) return 0;
+  return new Date(y, m - 1, d).getTime();
+}
+
+/** Parse a YYYY-MM-DD string as local end-of-day (23:59:59.999). */
+export function localDayEnd(s: string): number {
+  const [y, m, d] = s.split('-').map(Number);
+  if (isNaN(y) || isNaN(m) || isNaN(d)) return Infinity;
+  return new Date(y, m - 1, d, 23, 59, 59, 999).getTime();
+}
 
 export interface AuditLog {
   ts: string;

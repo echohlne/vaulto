@@ -7,7 +7,9 @@ use zeroize::Zeroize;
 use crate::crypto::{self, DecryptError, KdfParams};
 use crate::entry::audit;
 use crate::entry::{AuditEvent, Entry};
-use crate::storage::{VaultPaths, VaultoConfig};
+use crate::storage::VaultPaths;
+#[cfg(test)]
+use crate::storage::VaultoConfig;
 
 /// Vault file format versions:
 ///   0 — legacy headerless `[salt][nonce][ct]`
@@ -180,6 +182,115 @@ pub fn reset_vault_dir(delete_custom: bool) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
+// Scheduled backups (feedback #6)
+// ---------------------------------------------------------------------------
+
+/// Keep at most this many timestamped vault-backup-*.enc files.
+const MAX_SCHEDULED_BACKUPS: usize = 7;
+
+/// Configured backup interval in seconds; None = off.
+pub fn get_backup_interval() -> Option<u64> {
+    let paths = VaultPaths::resolve_default();
+    paths
+        .read_config()
+        .backup_every_secs
+        .filter(|s| *s > 0)
+}
+
+/// Persist the backup interval (None disables scheduled backups).
+pub fn set_backup_interval(secs: Option<u64>) -> Result<(), String> {
+    let paths = VaultPaths::resolve_default();
+    let mut cfg = paths.read_config();
+    cfg.backup_every_secs = secs;
+    paths.write_config(&cfg)
+}
+
+/// Unix timestamp embedded in the newest existing backup file, if any.
+fn last_backup_ts(paths: &VaultPaths) -> Option<u64> {
+    let dir = paths.vault().parent()?;
+    let mut best: Option<u64> = None;
+    for entry in fs::read_dir(dir).ok()? {
+        let name = entry.ok()?.file_name();
+        let name = name.to_string_lossy();
+        let Some(rest) = name.strip_prefix("vault-backup-") else { continue };
+        let Some(ts) = rest.strip_suffix(".enc") else { continue };
+        if let Ok(t) = ts.parse::<u64>() {
+            best = Some(best.map_or(t, |b: u64| b.max(t)));
+        }
+    }
+    best
+}
+
+/// Copy vault.enc to a timestamped sibling and prune old copies.
+/// Returns the backup file name (empty when there is no vault yet).
+pub fn run_scheduled_backup() -> Result<String, String> {
+    run_scheduled_backup_at(&VaultPaths::resolve_default())
+}
+
+pub fn run_scheduled_backup_at(paths: &VaultPaths) -> Result<String, String> {
+    if !paths.vault().exists() {
+        return Ok(String::new());
+    }
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let dir = paths
+        .vault()
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_default();
+    let name = format!("vault-backup-{ts}.enc");
+    let dest = dir.join(&name);
+    fs::copy(paths.vault(), &dest).map_err(|e| format!("备份失败：{e}"))?;
+
+    // Prune beyond MAX_SCHEDULED_BACKUPS (timestamped names sort by time).
+    let mut backups: Vec<std::fs::DirEntry> = fs::read_dir(&dir)
+        .map_err(|e| e.to_string())?
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("vault-backup-")
+        })
+        .collect();
+    backups.sort_by_key(|e| e.file_name());
+    while backups.len() > MAX_SCHEDULED_BACKUPS {
+        let victim = backups.remove(0);
+        let _ = fs::remove_file(victim.path());
+    }
+    Ok(name)
+}
+
+/// True when the configured interval has elapsed since the last backup.
+pub fn backup_due() -> bool {
+    backup_due_at(&VaultPaths::resolve_default())
+}
+
+pub fn backup_due_at(paths: &VaultPaths) -> bool {
+    let Some(interval) = paths
+        .read_config()
+        .backup_every_secs
+        .filter(|s| *s > 0)
+    else {
+        return false;
+    };
+    if !paths.vault().exists() {
+        return false;
+    }
+    match last_backup_ts(paths) {
+        None => true,
+        Some(last) => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            now.saturating_sub(last) >= interval
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Vault-directory moves (path-injectable).
 // ---------------------------------------------------------------------------
 
@@ -203,9 +314,9 @@ fn set_vault_dir_at(from: &VaultPaths, new_dir: &str, delete_old: bool) -> Resul
         }
     }
 
-    from.write_config(&VaultoConfig {
-        vault_dir: Some(new_dir.to_string()),
-    })?;
+    let mut cfg = from.read_config();
+    cfg.vault_dir = Some(new_dir.to_string());
+    from.write_config(&cfg)?;
 
     if delete_old && old_vault.exists() && old_vault != new_vault {
         let _ = fs::remove_file(&old_vault);
@@ -241,7 +352,9 @@ fn reset_vault_dir_at(from: &VaultPaths, delete_custom: bool) -> Result<(), Stri
             }
         }
     }
-    from.write_config(&VaultoConfig { vault_dir: None })
+    let mut cfg = from.read_config();
+    cfg.vault_dir = None;
+    from.write_config(&cfg)
 }
 
 // ---------------------------------------------------------------------------
@@ -1387,10 +1500,12 @@ mod tests {
         paths
             .write_config(&VaultoConfig {
                 vault_dir: Some("/custom/path".into()),
+                backup_every_secs: Some(86400),
             })
             .unwrap();
         let cfg = paths.read_config();
         assert_eq!(cfg.vault_dir.as_deref(), Some("/custom/path"));
+        assert_eq!(cfg.backup_every_secs, Some(86400));
     }
 
     // ── injected IO failures (R2 coverage) ─────────────────────────────────
@@ -1468,8 +1583,9 @@ mod tests {
         let from = VaultPaths::new(from_dir.join("vault.enc"), from_dir.join("config.json"));
         create_at(&from, "pw").unwrap();
         set_vault_dir_at(&from, to_dir.to_str().unwrap(), false).unwrap();
-        from.write_config(&VaultoConfig { vault_dir: None })
-            .unwrap();
+        let mut cfg = from.read_config();
+        cfg.vault_dir = None;
+        from.write_config(&cfg).unwrap();
         let cfg = from.read_config();
         assert!(cfg.vault_dir.is_none());
     }
