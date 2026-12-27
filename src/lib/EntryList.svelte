@@ -127,6 +127,11 @@
       {#if groups.length === 0}
         <li class="empty">{search ? '无匹配条目' : '密码库为空'}</li>
       {:else}
+        {#if groups.length === 1 && groups[0].tag === '未分组' && !search}
+          <li class="group-hint">
+            分组依据是<strong>条目标签</strong>：在新增 / 编辑条目的「标签」栏输入并回车即可添加，条目会自动出现在对应分组。
+          </li>
+        {/if}
         {#each groups as group}
           <li class="group-header">
             <button class="group-toggle" onclick={() => toggleCollapse(group.tag)}>
@@ -266,6 +271,14 @@
   .empty {
     padding: 1.5rem .75rem; color: #9ca3af; font-size: .85rem; text-align: center;
   }
+  .group-hint {
+    margin: .5rem .75rem .2rem;
+    padding: .55rem .7rem;
+    background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px;
+    font-size: .77rem; color: #1e40af; line-height: 1.55;
+    list-style: none;
+  }
+  .group-hint strong { font-weight: 700; }
   .btn-add {
     margin: .5rem .75rem .75rem;
     padding: .42rem .95rem; background: #2563eb; color: #fff;
