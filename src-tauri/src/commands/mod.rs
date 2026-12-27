@@ -42,6 +42,10 @@ pub struct AppStateInner {
     pub unlock_locked_until: Option<Instant>,
     pub unfocused_since: Option<Instant>,
     pub clip_secret: Option<String>,
+    /// Rate gate: last unlock / change-password attempt time.
+    pub last_auth_attempt: Option<Instant>,
+    /// Rate gate: last clipboard copy command time.
+    pub last_copy_at: Option<Instant>,
 }
 
 pub struct AppState {
@@ -58,6 +62,8 @@ impl AppState {
                 unlock_locked_until: None,
                 unfocused_since: None,
                 clip_secret: None,
+                last_auth_attempt: None,
+                last_copy_at: None,
             }),
         }
     }
@@ -105,8 +111,14 @@ pub fn with_session_ref<T>(
 // ---------------------------------------------------------------------------
 
 pub const MAX_FAILED_UNLOCKS: u32 = 3;
-pub const BACKOFF_BASE: Duration = Duration::from_secs(30);
-pub const BACKOFF_CAP: Duration = Duration::from_secs(1800);
+/// First cooldown after MAX_FAILED_UNLOCKS failures: 5 minutes (user request).
+pub const BACKOFF_BASE: Duration = Duration::from_secs(300);
+pub const BACKOFF_CAP: Duration = Duration::from_secs(3600);
+
+/// Minimum spacing between unlock / change-password attempts (rate gate).
+pub const AUTH_RATE_LIMIT: Duration = Duration::from_secs(1);
+/// Minimum spacing between clipboard-copy commands.
+pub const COPY_RATE_LIMIT: Duration = Duration::from_millis(300);
 
 /// Cooldown to enforce after the n-th consecutive failed unlock.
 pub fn unlock_backoff(failed: u32) -> Option<Duration> {

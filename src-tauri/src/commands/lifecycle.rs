@@ -4,8 +4,17 @@ use crate::error::AppError;
 use crate::vault::VaultError;
 use tauri::State;
 
-use super::{lock_inner, remaining_cooldown, touch, unlock_backoff, AppState, MAX_FAILED_UNLOCKS};
+use super::{lock_inner, remaining_cooldown, touch, unlock_backoff, AppState, MAX_FAILED_UNLOCKS, AUTH_RATE_LIMIT};
 use crate::events;
+
+/// Humanize a cooldown in seconds for error copy ("5 分钟" / "90 秒").
+fn fmt_wait(secs: u64) -> String {
+    if secs >= 60 {
+        format!("{} 分钟", (secs + 59) / 60)
+    } else {
+        format!("{secs} 秒")
+    }
+}
 
 #[tauri::command]
 pub fn vault_status(state: State<AppState>) -> String {
@@ -33,12 +42,20 @@ pub async fn unlock(
     app: tauri::AppHandle,
 ) -> Result<(), AppError> {
     {
-        let inner = lock_inner(&state);
+        let mut inner = lock_inner(&state);
         if let Some(wait) = remaining_cooldown(&inner) {
             return Err(AppError::Throttled(format!(
-                "尝试次数过多，请 {wait} 秒后再试"
+                "失败次数过多，已临时锁定，请约 {} 后再试",
+                fmt_wait(wait)
             )));
         }
+        // Rate gate: spacing between consecutive auth attempts (anti-brute-force).
+        if let Some(t) = inner.last_auth_attempt {
+            if t.elapsed() < AUTH_RATE_LIMIT {
+                return Err(AppError::Throttled("操作过于频繁，请稍候再试".into()));
+            }
+        }
+        inner.last_auth_attempt = Some(std::time::Instant::now());
     }
     let mp = master_password.clone();
     let session_result = tauri::async_runtime::spawn_blocking(move || {
@@ -67,13 +84,13 @@ pub async fn unlock(
                 inner.unlock_locked_until =
                     Some(std::time::Instant::now() + wait);
                 return Err(AppError::Throttled(format!(
-                    "主密码错误，且失败次数过多，请 {} 秒后再试",
-                    wait.as_secs()
+                    "主密码连续错误，为防止暴力破解已临时锁定，请约 {} 后再试",
+                    fmt_wait(wait.as_secs())
                 )));
             }
             let remaining = MAX_FAILED_UNLOCKS.saturating_sub(inner.failed_unlocks);
             Err(AppError::WrongPassword(format!(
-                "主密码错误（剩余尝试次数：{remaining}）"
+                "主密码不正确（还可尝试 {remaining} 次，连续错误将临时锁定）"
             )))
         }
         Err(e) => Err(AppError::from(e)),
@@ -106,16 +123,23 @@ pub async fn change_master_password(
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     {
-        let inner = lock_inner(&state);
+        let mut inner = lock_inner(&state);
         if inner.session.is_none() {
             return Err(AppError::Locked);
         }
         // N4: check throttle at entry — same gate as unlock.
         if let Some(wait) = remaining_cooldown(&inner) {
             return Err(AppError::Throttled(format!(
-                "尝试次数过多，请 {wait} 秒后再试"
+                "失败次数过多，已临时锁定，请约 {} 后再试",
+                fmt_wait(wait)
             )));
         }
+        if let Some(t) = inner.last_auth_attempt {
+            if t.elapsed() < AUTH_RATE_LIMIT {
+                return Err(AppError::Throttled("操作过于频繁，请稍候再试".into()));
+            }
+        }
+        inner.last_auth_attempt = Some(std::time::Instant::now());
     }
     touch(&state);
     if new_password.chars().count() < 8 {
@@ -147,11 +171,11 @@ pub async fn change_master_password(
                 inner.unlock_locked_until =
                     Some(std::time::Instant::now() + wait);
                 return Err(AppError::Throttled(format!(
-                    "当前密码错误，且失败次数过多，请 {} 秒后再试",
-                    wait.as_secs()
+                    "当前密码连续错误，已临时锁定，请约 {} 后再试",
+                    fmt_wait(wait.as_secs())
                 )));
             }
-            Err(AppError::WrongPassword("当前密码不正确".into()))
+            Err(AppError::WrongPassword("当前主密码不正确，请核对后重试".into()))
         }
         Err(e) => Err(AppError::from(e)),
     }

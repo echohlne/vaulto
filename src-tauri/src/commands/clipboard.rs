@@ -5,13 +5,26 @@ use crate::generator::GenerateOptions;
 use tauri::State;
 use zeroize::Zeroize;
 
-use super::{lock_inner, with_session, with_session_ref, AppState};
+use super::{lock_inner, with_session, with_session_ref, AppState, COPY_RATE_LIMIT};
 
 fn set_clipboard(text: String) -> Result<(), AppError> {
     let mut clipboard = arboard::Clipboard::new().map_err(|e| AppError::Other(e.to_string()))?;
     clipboard
         .set_text(text)
         .map_err(|e| AppError::Other(e.to_string()))
+}
+
+/// Rate gate for clipboard copy commands (feedback: 接口频率限制).
+/// Pass `secret` = true for password/TOTP copies (guarded path).
+fn check_copy_rate(state: &State<AppState>) -> Result<(), AppError> {
+    let mut inner = lock_inner(state);
+    if let Some(t) = inner.last_copy_at {
+        if t.elapsed() < COPY_RATE_LIMIT {
+            return Err(AppError::Throttled("操作过于频繁，请稍候再试".into()));
+        }
+    }
+    inner.last_copy_at = Some(std::time::Instant::now());
+    Ok(())
 }
 
 #[tauri::command]
@@ -21,6 +34,7 @@ pub fn generate_password(opts: GenerateOptions) -> Result<String, AppError> {
 
 #[tauri::command]
 pub fn copy_username(entry_id: String, state: State<AppState>) -> Result<(), AppError> {
+    check_copy_rate(&state)?;
     let (username, title) = with_session_ref(&state, |s| {
         Ok((s.username_of(&entry_id)?, s.title_of(&entry_id)?))
     })?;
@@ -33,6 +47,7 @@ pub fn copy_username(entry_id: String, state: State<AppState>) -> Result<(), App
 
 #[tauri::command]
 pub fn copy_password(entry_id: String, state: State<AppState>) -> Result<(), AppError> {
+    check_copy_rate(&state)?;
     let (mut password, title) = with_session_ref(&state, |s| {
         Ok((s.password_of(&entry_id)?, s.title_of(&entry_id)?))
     })?;
@@ -76,6 +91,7 @@ pub fn copy_password(entry_id: String, state: State<AppState>) -> Result<(), App
 /// clipboard path as copy_password (R7).
 #[tauri::command]
 pub fn copy_totp_secret(entry_id: String, state: State<AppState>) -> Result<(), AppError> {
+    check_copy_rate(&state)?;
     let (mut secret, title) = with_session_ref(&state, |s| {
         Ok((s.totp_secret_of(&entry_id)?, s.title_of(&entry_id)?))
     })?;
