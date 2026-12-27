@@ -113,18 +113,15 @@
           <option value={opt.value}>{opt.label}</option>
         {/each}
       </select>
-      <label class="date-label">
-        从
-        <input class="date-input" type="date" bind:value={filterDateFrom} />
-      </label>
-      <label class="date-label">
-        至
-        <input class="date-input" type="date" bind:value={filterDateTo} />
-      </label>
+      <input class="date-input" type="date" bind:value={filterDateFrom} title="开始日期" />
+      <span class="date-sep">—</span>
+      <input class="date-input" type="date" bind:value={filterDateTo} title="结束日期" />
       {#if filterAction !== 'all' || filterDateFrom || filterDateTo}
         <button class="btn-clear" onclick={() => { filterAction = 'all'; filterDateFrom = ''; filterDateTo = ''; }}>
           清除筛选
         </button>
+      {:else}
+        <span class="filter-hint">选择后自动筛选</span>
       {/if}
     </div>
 
@@ -211,14 +208,20 @@
     font-size: .82rem; background: #fff; outline: none; cursor: pointer;
   }
   .filter-select:focus { border-color: #2563eb; }
-  .date-label {
-    display: flex; align-items: center; gap: .3rem; font-size: .82rem; color: #64748b;
-  }
   .date-input {
-    padding: .28rem .4rem; border: 1px solid #cbd5e1; border-radius: 6px;
+    padding: .35rem .5rem; border: 1px solid #cbd5e1; border-radius: 6px;
     font-size: .82rem; background: #fff; outline: none;
+    cursor: pointer; min-width: 7.5rem;
+    color-scheme: light;
+    transition: border-color .1s, box-shadow .1s;
   }
-  .date-input:focus { border-color: #2563eb; }
+  .date-input:hover { border-color: #2563eb; }
+  .date-input:focus {
+    border-color: #2563eb;
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, .18);
+  }
+  .date-sep { color: #94a3b8; font-size: .82rem; }
+  .filter-hint { font-size: .75rem; color: #94a3b8; white-space: nowrap; }
   .btn-clear {
     padding: .28rem .6rem; border: 1px solid #fca5a5; border-radius: 6px;
     background: #fff; color: #dc2626; font-size: .78rem; cursor: pointer;

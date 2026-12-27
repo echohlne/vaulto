@@ -104,9 +104,9 @@ pub fn with_session_ref<T>(
 // Unlock throttle
 // ---------------------------------------------------------------------------
 
-pub const MAX_FAILED_UNLOCKS: u32 = 5;
-pub const BACKOFF_BASE: Duration = Duration::from_secs(5);
-pub const BACKOFF_CAP: Duration = Duration::from_secs(300);
+pub const MAX_FAILED_UNLOCKS: u32 = 3;
+pub const BACKOFF_BASE: Duration = Duration::from_secs(30);
+pub const BACKOFF_CAP: Duration = Duration::from_secs(1800);
 
 /// Cooldown to enforce after the n-th consecutive failed unlock.
 pub fn unlock_backoff(failed: u32) -> Option<Duration> {

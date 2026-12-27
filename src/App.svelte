@@ -516,7 +516,7 @@
 {:else}
   <div class="app-layout">
     <header class="topbar">
-      <span class="logo">🔐 Vaulto</span>
+      <span class="logo">🔐</span>
       <div class="topbar-actions">
         <button class="btn-lock" onclick={openSettings}>设置</button>
         <button class="btn-lock" onclick={() => (showAuditLog = true)}>操作日志</button>
@@ -612,14 +612,17 @@
         <p class="settings-hint">
           更改目录需先 <strong>锁定</strong> 密码库，原文件将复制到新目录，旧文件保留（建议手动删除）。
         </p>
+        {#if status === 'Unlocked'}
+          <p class="settings-warn">⚠ 当前密码库已解锁，请先锁定再迁移目录</p>
+        {/if}
         <div class="dir-row">
           <input type="text" class="dir-input" bind:value={newVaultDir}
-            placeholder="如：D:\MyVaults" disabled={dirSaving} />
-          <button class="btn-sm-primary" onclick={applyVaultDir} disabled={dirSaving || !newVaultDir.trim()}>
+            placeholder="如：D:\MyVaults" disabled={dirSaving || status === 'Unlocked'} />
+          <button class="btn-sm-primary" onclick={applyVaultDir} disabled={dirSaving || !newVaultDir.trim() || status === 'Unlocked'}>
             {dirSaving ? '迁移中…' : '应用'}
           </button>
           {#if vaultDirCustom}
-            <button class="btn-sm-secondary" onclick={restoreDefaultDir} disabled={dirSaving}>
+            <button class="btn-sm-secondary" onclick={restoreDefaultDir} disabled={dirSaving || status === 'Unlocked'}>
               恢复默认
             </button>
           {/if}
@@ -937,6 +940,7 @@
   .badge-custom { background: #fef3c7; color: #92400e; }
   .badge-default { background: #f1f5f9; color: #64748b; }
   .settings-hint { margin: 0; font-size: .75rem; color: #94a3b8; }
+  .settings-warn { margin: 0; font-size: .78rem; color: #d97706; font-weight: 500; }
   .dir-row { display: flex; gap: .4rem; align-items: center; }
   .dir-input {
     flex: 1; padding: .35rem .5rem; border: 1px solid #cbd5e1; border-radius: 6px;
