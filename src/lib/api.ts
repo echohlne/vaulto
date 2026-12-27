@@ -135,6 +135,58 @@ export function localDayEnd(s: string): number {
   return new Date(y, m - 1, d, 23, 59, 59, 999).getTime();
 }
 
+/**
+ * Convert an AuditLog timestamp to milliseconds since epoch.
+ * Handles both "unix:<seconds>" (current format) and ISO-8601 strings
+ * (legacy vaults). Returns null when the value cannot be parsed so the
+ * caller can decide whether to include or exclude the record.
+ */
+export function tsToMs(ts: string): number | null {
+  if (ts.startsWith('unix:')) {
+    const n = parseInt(ts.slice(5), 10);
+    if (isNaN(n)) return null;
+    return n * 1000;
+  }
+  // ISO-8601 fallback
+  const ms = Date.parse(ts);
+  if (isNaN(ms)) return null;
+  return ms;
+}
+
+/**
+ * Filter and sort audit logs for display.
+ * - `action`: 'all' or a specific action code
+ * - `dateFrom`/`dateTo`: YYYY-MM-DD strings (empty = no bound)
+ * Records with unparseable timestamps are excluded when a date filter is
+ * active (they cannot be placed on the timeline), and included when no date
+ * filter is set — the safest and most honest behaviour.
+ */
+export function filterLogs(
+  logs: AuditLog[],
+  action: string,
+  dateFrom: string,
+  dateTo: string,
+): AuditLog[] {
+  const hasDateFilter = !!dateFrom || !!dateTo;
+  const from = dateFrom ? localDayStart(dateFrom) : -Infinity;
+  const to   = dateTo   ? localDayEnd(dateTo)     :  Infinity;
+
+  const result = [...logs].reverse(); // newest-first
+
+  return result.filter(l => {
+    if (action !== 'all' && l.action !== action) return false;
+
+    if (hasDateFilter) {
+      const ms = tsToMs(l.ts);
+      // Unparseable timestamps are excluded when a date filter is active.
+      if (ms === null) return false;
+      if (ms < from || ms > to) return false;
+    }
+
+    return true;
+  });
+}
+
 export interface AuditLog {
   ts: string;
   action: string;

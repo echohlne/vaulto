@@ -127,10 +127,10 @@
   </header>
 
   <dl class="fields">
-    {#if entry.username}
-      <div class="field">
-        <dt>用户名</dt>
-        <dd>
+    <div class="field">
+      <dt>用户名</dt>
+      <dd>
+        {#if entry.username}
           <span class="field-value">{entry.username}</span>
           <button
             class={['copy-btn', copyState.username === 'copied' && 'copied', copyState.username === 'error' && 'errored'].filter(Boolean).join(' ')}
@@ -141,9 +141,11 @@
             <Icon name="copy" size={12} />
             {copyState.username === 'copied' ? '已复制' : copyState.username === 'error' ? '失败' : '复制'}
           </button>
-        </dd>
-      </div>
-    {/if}
+        {:else}
+          <span class="field-empty">—</span>
+        {/if}
+      </dd>
+    </div>
 
     <div class="field">
       <dt>密码</dt>
@@ -177,30 +179,21 @@
       </dd>
     </div>
 
-    {#if entry.url}
-      <div class="field">
-        <dt>网址</dt>
-        <dd>
+    <div class="field">
+      <dt>网址</dt>
+      <dd>
+        {#if entry.url}
           <a href={entry.url} target="_blank" rel="noreferrer noopener" class="field-value link">{entry.url}</a>
-        </dd>
-      </div>
-    {/if}
+        {:else}
+          <span class="field-empty">—</span>
+        {/if}
+      </dd>
+    </div>
 
-    {#if entry.tags && entry.tags.length > 0}
-      <div class="field">
-        <dt>标签</dt>
-        <dd class="tags-row">
-          {#each entry.tags as tag}
-            <span class="tag">{tag}</span>
-          {/each}
-        </dd>
-      </div>
-    {/if}
-
-    {#if entry.has_totp}
-      <div class="field">
-        <dt>TOTP</dt>
-        <dd>
+    <div class="field">
+      <dt>TOTP</dt>
+      <dd>
+        {#if entry.has_totp}
           <span class="field-value totp-hint">密钥已存储</span>
           <button
             class={['btn-outline', copyState.totp === 'copied' && 'copied', copyState.totp === 'error' && 'errored'].filter(Boolean).join(' ')}
@@ -211,14 +204,31 @@
             <Icon name="copy" size={13} />
             {copyState.totp === 'copying' ? '复制中…' : copyState.totp === 'copied' ? '已复制' : copyState.totp === 'error' ? '失败' : '复制密钥'}
           </button>
-        </dd>
-      </div>
-    {/if}
+        {:else}
+          <span class="field-empty">未设置</span>
+        {/if}
+      </dd>
+    </div>
 
-    {#if entry.notes}
+    <div class="field">
+      <dt>备注</dt>
+      <dd class={entry.notes ? 'notes' : ''}>
+        {#if entry.notes}
+          {entry.notes}
+        {:else}
+          <span class="field-empty">—</span>
+        {/if}
+      </dd>
+    </div>
+
+    {#if entry.tags && entry.tags.length > 0}
       <div class="field">
-        <dt>备注</dt>
-        <dd class="notes">{entry.notes}</dd>
+        <dt>标签</dt>
+        <dd class="tags-row">
+          {#each entry.tags as tag}
+            <span class="tag">{tag}</span>
+          {/each}
+        </dd>
       </div>
     {/if}
   </dl>
@@ -347,5 +357,5 @@
   .link { color: var(--accent); text-decoration: none; }
   .link:hover { text-decoration: underline; }
 
-  .meta { font-size: 11px; color: var(--ink-4); margin: 0; }
+  .field-empty { color: var(--ink-4); font-style: italic; font-size: 13px; }
 </style>

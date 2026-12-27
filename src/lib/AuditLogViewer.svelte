@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, type AuditLog, formatTs, localDayStart, localDayEnd } from './api';
+  import { api, type AuditLog, formatTs, filterLogs } from './api';
   import Icon from './Icon.svelte';
 
   let { onClose }: { onClose: () => void } = $props();
@@ -43,25 +43,7 @@
       .map(a => ({ value: a, label: actionLabel(a) })),
   ]);
 
-  let filtered = $derived.by(() => {
-    let result = [...logs].reverse();
-    if (filterAction !== 'all') result = result.filter(l => l.action === filterAction);
-    if (filterDateFrom) {
-      const from = localDayStart(filterDateFrom);
-      result = result.filter(l => {
-        if (!l.ts.startsWith('unix:')) return true;
-        return parseInt(l.ts.slice(5)) * 1000 >= from;
-      });
-    }
-    if (filterDateTo) {
-      const to = localDayEnd(filterDateTo);
-      result = result.filter(l => {
-        if (!l.ts.startsWith('unix:')) return true;
-        return parseInt(l.ts.slice(5)) * 1000 <= to;
-      });
-    }
-    return result;
-  });
+  let filtered = $derived(filterLogs(logs, filterAction, filterDateFrom, filterDateTo));
 
   let totalPages = $derived(Math.max(1, Math.ceil(filtered.length / pageSize)));
   let pageLogs = $derived(filtered.slice((page - 1) * pageSize, page * pageSize));

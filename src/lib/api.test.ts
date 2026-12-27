@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatTs, errMsg, errCode, localDayStart, localDayEnd } from './api';
+import { formatTs, errMsg, errCode, localDayStart, localDayEnd, tsToMs, filterLogs } from './api';
 
 describe('formatTs', () => {
   it('parses unix: epoch seconds into local time', () => {
@@ -94,5 +94,80 @@ describe('localDayStart / localDayEnd', () => {
   it('returns 0 / Infinity for invalid input', () => {
     expect(localDayStart('invalid')).toBe(0);
     expect(localDayEnd('bad')).toBe(Infinity);
+  });
+});
+
+describe('tsToMs', () => {
+  it('parses unix: format', () => {
+    expect(tsToMs('unix:1766044800')).toBe(1766044800000);
+  });
+  it('parses ISO-8601 fallback', () => {
+    const ms = tsToMs('2026-12-18T00:00:00.000Z');
+    expect(typeof ms).toBe('number');
+    expect(ms).toBeGreaterThan(0);
+  });
+  it('returns null for unparseable input', () => {
+    expect(tsToMs('unix:notanumber')).toBeNull();
+    expect(tsToMs('garbage')).toBeNull();
+  });
+});
+
+describe('filterLogs', () => {
+  const make = (ts: string, action = 'unlocked') =>
+    ({ ts, action, detail: '', label: '' });
+
+  // Three entries spread across different days
+  const day17 = `unix:${Math.floor(new Date(2026, 11, 17).getTime() / 1000)}`;
+  const day18 = `unix:${Math.floor(new Date(2026, 11, 18).getTime() / 1000)}`;
+  const day19 = `unix:${Math.floor(new Date(2026, 11, 19).getTime() / 1000)}`;
+  const logs = [make(day17), make(day18, 'entry_added'), make(day19)];
+
+  it('no filters returns all in reverse order', () => {
+    const r = filterLogs(logs, 'all', '', '');
+    expect(r).toHaveLength(3);
+    // newest first
+    expect(r[0].ts).toBe(day19);
+  });
+
+  it('only dateFrom filters out earlier entries', () => {
+    const r = filterLogs(logs, 'all', '2026-12-18', '');
+    expect(r).toHaveLength(2);
+    expect(r.some(l => l.ts === day17)).toBe(false);
+  });
+
+  it('only dateTo filters out later entries', () => {
+    const r = filterLogs(logs, 'all', '', '2026-12-18');
+    expect(r).toHaveLength(2);
+    expect(r.some(l => l.ts === day19)).toBe(false);
+  });
+
+  it('both dateFrom and dateTo narrows to single day', () => {
+    const r = filterLogs(logs, 'all', '2026-12-18', '2026-12-18');
+    expect(r).toHaveLength(1);
+    expect(r[0].ts).toBe(day18);
+  });
+
+  it('action filter works independently', () => {
+    const r = filterLogs(logs, 'entry_added', '', '');
+    expect(r).toHaveLength(1);
+    expect(r[0].action).toBe('entry_added');
+  });
+
+  it('action filter combined with date', () => {
+    // entry_added is on day18; asking for day19 should return nothing
+    const r = filterLogs(logs, 'entry_added', '2026-12-19', '');
+    expect(r).toHaveLength(0);
+  });
+
+  it('unparseable timestamp excluded when date filter is active', () => {
+    const bad = [make('garbage'), make(day18)];
+    const r = filterLogs(bad, 'all', '2026-12-18', '2026-12-18');
+    expect(r).toHaveLength(1); // garbage excluded
+  });
+
+  it('unparseable timestamp included when no date filter', () => {
+    const bad = [make('garbage'), make(day18)];
+    const r = filterLogs(bad, 'all', '', '');
+    expect(r).toHaveLength(2); // garbage included
   });
 });
