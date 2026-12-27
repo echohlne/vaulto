@@ -23,6 +23,10 @@ pub struct ImportRow {
     pub notes: String,
     pub tags: Vec<String>,
     pub totp_secret: String,
+    /// Non-fatal warning about the TOTP field (e.g. unparseable secret).
+    /// The row is still imported; this message is surfaced in the error list
+    /// without incrementing the skipped counter (N10).
+    pub totp_warning: Option<String>,
 }
 
 impl std::fmt::Debug for ImportRow {
@@ -51,9 +55,9 @@ pub struct ImportResult {
 
 // ── CSV primitives ──────────────────────────────────────────────────────────
 
-/// Quote and escape a field value if it contains commas, quotes or newlines.
-/// Fields beginning with `=`, `+`, `-`, `@`, tab or CR are prefixed with `'`
-/// so spreadsheet apps never interpret them as formulas (CSV injection).
+/// Quote and guard a non-credential field (title, notes, url, tags) against
+/// CSV formula injection. Fields beginning with `=`, `+`, `-`, `@`, tab or CR
+/// get an apostrophe prefix so spreadsheet apps never execute them as formulas.
 fn csv_field(s: &str) -> String {
     let guarded = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) {
         format!("'{}", s)
@@ -64,6 +68,17 @@ fn csv_field(s: &str) -> String {
         format!("\"{}\"", guarded.replace('"', "\"\""))
     } else {
         guarded
+    }
+}
+
+/// Quote a credential field (password, totp_secret, username) for CSV without
+/// applying formula-injection guarding. Guarding would corrupt the value on
+/// re-import (N5).
+fn csv_cred(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
     }
 }
 
@@ -132,9 +147,9 @@ pub fn export_bitwarden(entries: &[Entry]) -> String {
             csv_field(&e.notes),
             csv_field(""),
             csv_field(&e.url),
-            csv_field(&e.username),
-            csv_field(&e.password),
-            csv_field(&e.totp_secret),
+            csv_cred(&e.username),
+            csv_cred(&e.password),
+            csv_cred(&e.totp_secret),
         ));
     }
     out
@@ -186,16 +201,14 @@ pub fn parse_bitwarden(content: &str) -> Vec<Result<ImportRow, String>> {
         // R8: normalize TOTP — parse otpauth:// URIs, canonicalize base32.
         let totp_raw = get(&row, idx_totp);
         let (totp_secret, totp_warn) = match normalize_totp(&totp_raw) {
-            Some(s) => (s, false),
-            None => (String::new(), true),
-        };
-        if totp_warn {
-            // Imported with empty TOTP — surface why so the user can fix it.
-            results.push(Err(format!(
+            Some(s) => (s, None),
+            None => (String::new(), Some(format!(
                 "行 {}：TOTP 密钥无法识别（既非 otpauth URI 也非 Base32），已忽略该密钥",
                 n + 2
-            )));
-        }
+            ))),
+        };
+        // N10: push one entry per row; totp_warning is surfaced without
+        // incrementing skipped (the row itself is successfully imported).
         results.push(Ok(ImportRow {
             title,
             username: get(&row, idx_user),
@@ -204,6 +217,7 @@ pub fn parse_bitwarden(content: &str) -> Vec<Result<ImportRow, String>> {
             notes: get(&row, idx_notes),
             tags: vec![],
             totp_secret,
+            totp_warning: totp_warn,
         }));
     }
     results
@@ -219,12 +233,12 @@ pub fn export_onepassword(entries: &[Entry]) -> String {
         out.push_str(&format!(
             "{},{},{},{},{},{},{}\n",
             csv_field(&e.title),
-            csv_field(&e.username),
-            csv_field(&e.password),
+            csv_cred(&e.username),
+            csv_cred(&e.password),
             csv_field(&e.url),
             csv_field(&e.notes),
             csv_field(&tags),
-            csv_field(&e.totp_secret),
+            csv_cred(&e.totp_secret),
         ));
     }
     out
@@ -275,16 +289,21 @@ pub fn parse_onepassword(content: &str) -> Vec<Result<ImportRow, String>> {
         };
         // R8: normalize TOTP — 1Password stores full otpauth:// URIs here.
         let totp_raw = get(&row, idx_otp);
-        let (totp_secret, totp_warn) = match normalize_totp(&totp_raw) {
-            Some(s) => (s, false),
-            None => (String::new(), true),
+        let (totp_secret, totp_warning) = if totp_raw.is_empty() {
+            (String::new(), None)
+        } else {
+            match normalize_totp(&totp_raw) {
+                Some(s) => (s, None),
+                None => (
+                    String::new(),
+                    Some(format!(
+                        "行 {}：OTPAuth 内容无法解析出密钥，已忽略该密钥",
+                        n + 2
+                    )),
+                ),
+            }
         };
-        if totp_warn && !totp_raw.is_empty() {
-            results.push(Err(format!(
-                "行 {}：OTPAuth 内容无法解析出密钥，已忽略该密钥",
-                n + 2
-            )));
-        }
+        // N10: single entry per row; totp_warning does not increment skipped.
         results.push(Ok(ImportRow {
             title,
             username: get(&row, idx_user),
@@ -293,6 +312,7 @@ pub fn parse_onepassword(content: &str) -> Vec<Result<ImportRow, String>> {
             notes: get(&row, idx_notes),
             tags,
             totp_secret,
+            totp_warning,
         }));
     }
     results
@@ -421,10 +441,45 @@ mod tests {
         let mut e = entry("=SUM(A1:A2)", "u", "@cmd");
         e.notes = "+note".into();
         let csv = export_bitwarden(&[e]);
-        // Every field starting with a formula character is apostrophe-prefixed.
-        assert!(csv.contains("'=SUM(A1:A2)"));
-        assert!(csv.contains("'@cmd"));
-        assert!(csv.contains("'+note"));
+        // Non-credential fields (title, notes) get the apostrophe-prefix guard.
+        assert!(csv.contains("'=SUM(A1:A2)"), "title should be guarded");
+        assert!(csv.contains("'+note"), "notes should be guarded");
+        // Credential fields (password) must round-trip unchanged (N5).
+        assert!(!csv.contains("'@cmd"), "password must not be guarded");
+        assert!(csv.contains("@cmd"), "password must round-trip unchanged");
+    }
+
+    #[test]
+    fn password_with_formula_chars_roundtrips() {
+        // N5: passwords starting with formula characters must survive
+        // export → import unchanged (previously became '-abc etc.).
+        // Note: tab is a formula-guard trigger in csv_field but not in
+        // csv_cred, so passwords with tabs roundtrip correctly. Tab-only
+        // passwords cannot be verified here because CSV trim strips them.
+        for pw in ["-abc123", "=cmd()", "+plus", "@at"] {
+            let csv = export_bitwarden(&[entry("T", "u", pw)]);
+            let rows = parse_bitwarden(&csv);
+            let row = rows[0].as_ref().unwrap();
+            assert_eq!(row.password, pw, "roundtrip failed for {pw:?}");
+        }
+        for pw in ["-abc123", "=cmd()", "+plus", "@at"] {
+            let csv = export_onepassword(&[entry("T", "u", pw)]);
+            let rows = parse_onepassword(&csv);
+            let row = rows[0].as_ref().unwrap();
+            assert_eq!(row.password, pw, "1P roundtrip failed for {pw:?}");
+        }
+    }
+
+    #[test]
+    fn totp_unparseable_row_imported_once_with_warning() {
+        // N10: a row with an invalid TOTP value yields exactly ONE result,
+        // the row itself, with totp_warning set (no double-count).
+        let csv = "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n,,login,Acme,.,,0,https://acme.com,u,p,not!base32!!\n";
+        let rows = parse_bitwarden(csv);
+        assert_eq!(rows.len(), 1, "one row in → one result out");
+        let row = rows[0].as_ref().unwrap();
+        assert_eq!(row.totp_secret, "");
+        assert!(row.totp_warning.is_some(), "warning must be attached to the row");
     }
 
     #[test]
@@ -444,6 +499,7 @@ mod tests {
             notes: String::new(),
             tags: vec![],
             totp_secret: "JBSWY3DPEHPK3PXP".into(),
+            totp_warning: None,
         };
         let dbg = format!("{row:?}");
         assert!(!dbg.contains("supersecret"));

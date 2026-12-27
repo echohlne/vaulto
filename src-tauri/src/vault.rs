@@ -28,11 +28,13 @@ const MAX_AUDIT_EVENTS: usize = 500;
 /// KDF parameter safety bounds — values outside these ranges indicate a
 /// corrupt or maliciously crafted file; we reject rather than OOM/hang.
 const KDF_M_KIB_MIN: u32 = 8;
-const KDF_M_KIB_MAX: u32 = 1 << 20; // 1 GiB
+/// 256 MiB — tighter upper bound so a crafted header cannot force a huge
+/// allocation on low-memory machines (N18).
+const KDF_M_KIB_MAX: u32 = 256 * 1024;
 const KDF_T_MIN: u32 = 1;
-const KDF_T_MAX: u32 = 16;
+const KDF_T_MAX: u32 = 8;
 const KDF_P_MIN: u32 = 1;
-const KDF_P_MAX: u32 = 16;
+const KDF_P_MAX: u32 = 8;
 
 // ---------------------------------------------------------------------------
 // Typed vault error
@@ -322,7 +324,7 @@ fn decode_v2(master_password: &str, blob: &[u8]) -> Result<DecodedV2, VaultError
     let data_ct = &blob[V2_HEADER_LEN + crypto::NONCE_LEN..];
 
     let mut kek = crypto::derive_key_with_params(master_password, &salt, &kdf)
-        .map_err(|e| VaultError::Corrupted(e))?;
+        .map_err(VaultError::Corrupted)?;
     let dek_bytes = crypto::decrypt(&kek, &wrap_nonce, wrapped)
         .map_err(VaultError::from)?;
     kek.zeroize();
@@ -377,7 +379,7 @@ fn unwrap_dek_from_header(
         .unwrap();
     let wrapped = &header[13 + crypto::SALT_LEN + crypto::NONCE_LEN..];
     let mut kek = crypto::derive_key_with_params(master_password, &salt, &kdf)
-        .map_err(|e| VaultError::Corrupted(e))?;
+        .map_err(VaultError::Corrupted)?;
     let dek_bytes = crypto::decrypt(&kek, &wrap_nonce, wrapped)
         .map_err(VaultError::from)?;
     kek.zeroize();
@@ -414,7 +416,7 @@ fn create_at(paths: &VaultPaths, master_password: &str) -> Result<(), String> {
 fn load_at(paths: &VaultPaths, master_password: &str) -> Result<VaultSession, VaultError> {
     let blob = paths
         .read_blob()
-        .map_err(|e| VaultError::Io(e))?;
+        .map_err(VaultError::Io)?;
     if blob.first() == Some(&CURRENT_VERSION) {
         let d = decode_v2(master_password, &blob)?;
         return Ok(VaultSession {
@@ -442,7 +444,7 @@ fn load_at(paths: &VaultPaths, master_password: &str) -> Result<VaultSession, Va
         paths: VaultPaths::new(paths.vault(), paths.config()),
         pending_audit_flush: false,
     };
-    session.persist().map_err(|e| VaultError::Io(e))?;
+    session.persist().map_err(VaultError::Io)?;
     Ok(session)
 }
 
@@ -537,11 +539,11 @@ fn change_password_at(
     old: &str,
     new: &str,
 ) -> Result<Vec<u8>, VaultError> {
-    let mut blob = paths.read_blob().map_err(|e| VaultError::Io(e))?;
+    let mut blob = paths.read_blob().map_err(VaultError::Io)?;
     if blob.first() != Some(&CURRENT_VERSION) {
         // Legacy file: load (validates old password, migrates to v2 on disk).
         drop(load_at(paths, old)?);
-        blob = paths.read_blob().map_err(|e| VaultError::Io(e))?;
+        blob = paths.read_blob().map_err(VaultError::Io)?;
         if blob.first() != Some(&CURRENT_VERSION) {
             return Err(VaultError::Corrupted("vault migration failed".into()));
         }
@@ -555,7 +557,7 @@ fn change_password_at(
     let salt = crypto::random_salt();
     let kdf = KdfParams::DEFAULT;
     let mut new_kek = crypto::derive_key_with_params(new, &salt, &kdf)
-        .map_err(|e| VaultError::Corrupted(e))?;
+        .map_err(VaultError::Corrupted)?;
     let mut new_header = build_header(&kdf, &salt, &new_kek, &dek);
     new_kek.zeroize();
 
@@ -564,7 +566,7 @@ fn change_password_at(
     new_blob.extend_from_slice(&blob[V2_HEADER_LEN..]);
     paths
         .write_blob_atomic(&new_blob)
-        .map_err(|e| VaultError::Io(e))?;
+        .map_err(VaultError::Io)?;
     // Return the new header so the command layer can swap it into the session.
     Ok(new_blob[..V2_HEADER_LEN].to_vec())
 }
@@ -724,8 +726,8 @@ impl VaultSession {
             entry.password = input.password;
         }
         entry.url = input.url;
-        // R6: empty totp_secret = keep existing; "__CLEAR__" = erase.
-        if input.totp_secret == "__CLEAR__" {
+        // R6/N12: empty totp_secret = keep existing; explicit clear_totp flag = erase.
+        if input.clear_totp {
             entry.totp_secret = String::new();
         } else if !input.totp_secret.is_empty() {
             entry.totp_secret = normalize_totp_or_keep(&input.totp_secret, &entry.totp_secret);
@@ -861,12 +863,12 @@ pub fn normalize_totp(raw: &str) -> Option<String> {
     }
     if raw.to_lowercase().starts_with("otpauth://") {
         // Extract secret= query param.
-        let query = raw.split('?').nth(1)?;
+        let (_, query) = raw.split_once('?')?;
         let secret = query
             .split('&')
             .find(|p| p.to_lowercase().starts_with("secret="))?
-            .splitn(2, '=')
-            .nth(1)?;
+            .split_once('=')
+            .map(|(_, v)| v)?;
         let normalized: String = secret
             .chars()
             .filter(|c| !c.is_whitespace() && *c != '-')
@@ -919,6 +921,7 @@ mod tests {
         EntryInput {
             kind: Default::default(),
             totp_secret: String::new(),
+            clear_totp: false,
             title: title.into(),
             username: "u".into(),
             password: "p".into(),
@@ -1089,6 +1092,7 @@ mod tests {
             .add(EntryInput {
                 kind: Default::default(),
                 totp_secret: String::new(),
+                clear_totp: false,
                 title: "GitHub".into(),
                 username: "u".into(),
                 password: "secret".into(),
@@ -1113,6 +1117,7 @@ mod tests {
             EntryInput {
                 kind: Default::default(),
                 totp_secret: String::new(),
+                clear_totp: false,
                 title: "New".into(),
                 username: "u".into(),
                 password: "p2".into(),
@@ -1146,6 +1151,7 @@ mod tests {
             .add(EntryInput {
                 kind: Default::default(),
                 totp_secret: String::new(),
+                clear_totp: false,
                 title: "T".into(),
                 username: "u".into(),
                 password: "original".into(),
@@ -1159,6 +1165,7 @@ mod tests {
             EntryInput {
                 kind: Default::default(),
                 totp_secret: String::new(),
+                clear_totp: false,
                 title: "T2".into(),
                 username: "u".into(),
                 password: "".into(),
@@ -1186,6 +1193,7 @@ mod tests {
             .add(EntryInput {
                 kind: Default::default(),
                 totp_secret: "JBSWY3DPEHPK3PXP".into(),
+                clear_totp: false,
                 title: "T".into(),
                 username: "u".into(),
                 password: "p".into(),
@@ -1200,6 +1208,7 @@ mod tests {
             EntryInput {
                 kind: Default::default(),
                 totp_secret: String::new(),
+                clear_totp: false,
                 title: "T2".into(),
                 username: "u".into(),
                 password: "".into(),
@@ -1224,6 +1233,7 @@ mod tests {
             .add(EntryInput {
                 kind: Default::default(),
                 totp_secret: "JBSWY3DPEHPK3PXP".into(),
+                clear_totp: false,
                 title: "T".into(),
                 username: "u".into(),
                 password: "p".into(),
@@ -1236,7 +1246,8 @@ mod tests {
             &meta.id,
             EntryInput {
                 kind: Default::default(),
-                totp_secret: "__CLEAR__".into(),
+                totp_secret: String::new(),
+                clear_totp: true,
                 title: "T".into(),
                 username: "u".into(),
                 password: "".into(),
@@ -1260,6 +1271,7 @@ mod tests {
         s.add(EntryInput {
             kind: Default::default(),
             totp_secret: String::new(),
+            clear_totp: false,
             title: "T".into(),
             username: "u".into(),
             password: "p".into(),
@@ -1288,6 +1300,7 @@ mod tests {
         s.add(EntryInput {
             kind: Default::default(),
             totp_secret: "JBSWY3DPEHPK3PXP".into(),
+            clear_totp: false,
             title: "TOTP".into(),
             username: "u".into(),
             password: "p".into(),
@@ -1310,6 +1323,7 @@ mod tests {
         s.add(EntryInput {
             kind: Default::default(),
             totp_secret: "otpauth://totp/Acme:alice@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Acme".into(),
+            clear_totp: false,
             title: "TOTP URI".into(),
             username: "u".into(),
             password: "p".into(),
@@ -1332,6 +1346,7 @@ mod tests {
         assert!(s.add_silent(EntryInput {
             kind: Default::default(),
             totp_secret: String::new(),
+            clear_totp: false,
             title: long_title,
             username: "u".into(),
             password: "p".into(),

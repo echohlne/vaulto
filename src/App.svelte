@@ -1,6 +1,6 @@
 <script lang="ts">
   import { listen } from '@tauri-apps/api/event';
-  import { api, type EntryMeta, type ImportResult } from './lib/api';
+  import { api, type EntryMeta, type ImportResult, errMsg, errCode } from './lib/api';
   import { checkPasswordStrength } from './lib/strength';
   import { VAULT_AUTO_LOCKED } from './lib/events';
   import EntryList from './lib/EntryList.svelte';
@@ -161,8 +161,9 @@
     try {
       exportResult = await api.exportVault(ieFormat, exportPath.trim(), false);
     } catch (e) {
-      // Backend refuses silent overwrite; ask once and retry explicitly.
-      if (errMsg(e) === '__FILE_EXISTS__') {
+      // Backend refuses silent overwrite; ask once and retry explicitly (N1:
+      // branch on the structured error code, not a magic message string).
+      if (errCode(e) === 'file_exists') {
         if (confirm('目标文件已存在。确认覆盖？')) {
           try {
             exportResult = await api.exportVault(ieFormat, exportPath.trim(), true);
@@ -212,12 +213,8 @@
   let deleting = $state(false);
   let actionError = $state(''); // inline banner for entry-level failures
 
-  /** Normalize invoke errors: strip 'Uncaught ' / 'Error: ' prefixes. */
-  function errMsg(e: unknown): string {
-    let s = e instanceof Error ? e.message : String(e);
-    s = s.replace(/^(Uncaught\s+)?(Error:\s*)?/i, '').trim();
-    return s || '操作失败';
-  }
+  /** Normalize invoke errors: extract message from structured {code,message} payloads (N1). */
+  // errMsg and errCode are imported from api.ts
 
   async function createVault() {
     error = '';

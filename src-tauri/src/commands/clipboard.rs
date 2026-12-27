@@ -43,24 +43,31 @@ pub fn copy_password(entry_id: String, state: State<AppState>) -> Result<(), App
     lock_inner(&state).clip_secret = Some(password.clone());
     password.zeroize();
 
-    with_session(&state, |s| {
-        s.log_event_deferred(audit::PASSWORD_COPIED, &format!("复制密码：{title}"));
-        s.flush_audit()
-    })?;
-
-    // Clear clipboard after 30 seconds only if it still holds what we placed.
-    std::thread::spawn(move || {
+    // Spawn 30-second cleanup immediately after writing to clipboard so the
+    // secret is always cleared even when audit flush later fails (N2).
+    std::thread::spawn({
         let mut clip_check = clip_check;
-        std::thread::sleep(std::time::Duration::from_secs(30));
-        if let Ok(mut cb) = arboard::Clipboard::new() {
-            if let Ok(current) = cb.get_text() {
-                if current == clip_check {
-                    let _ = cb.set_text("");
+        move || {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            if let Ok(mut cb) = arboard::Clipboard::new() {
+                if let Ok(current) = cb.get_text() {
+                    if current == clip_check {
+                        let _ = cb.set_text("");
+                    }
                 }
             }
+            clip_check.zeroize();
         }
-        clip_check.zeroize();
     });
+
+    // Audit flush is best-effort; a persist failure here must not prevent
+    // clipboard cleanup (N2).
+    if let Err(e) = with_session(&state, |s| {
+        s.log_event_deferred(audit::PASSWORD_COPIED, &format!("复制密码：{title}"));
+        s.flush_audit()
+    }) {
+        eprintln!("copy_password: audit flush failed (non-fatal): {e}");
+    }
 
     Ok(())
 }
@@ -82,23 +89,31 @@ pub fn copy_totp_secret(entry_id: String, state: State<AppState>) -> Result<(), 
     lock_inner(&state).clip_secret = Some(secret.clone());
     secret.zeroize();
 
-    with_session(&state, |s| {
-        s.log_event_deferred(audit::TOTP_COPIED, &format!("复制 TOTP 密钥：{title}"));
-        s.flush_audit()
-    })?;
-
-    std::thread::spawn(move || {
+    // Spawn cleanup thread immediately — before audit flush so the secret is
+    // always cleared even when persist fails (N2).
+    std::thread::spawn({
         let mut clip_check = clip_check;
-        std::thread::sleep(std::time::Duration::from_secs(30));
-        if let Ok(mut cb) = arboard::Clipboard::new() {
-            if let Ok(current) = cb.get_text() {
-                if current == clip_check {
-                    let _ = cb.set_text("");
+        move || {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            if let Ok(mut cb) = arboard::Clipboard::new() {
+                if let Ok(current) = cb.get_text() {
+                    if current == clip_check {
+                        let _ = cb.set_text("");
+                    }
                 }
             }
+            clip_check.zeroize();
         }
-        clip_check.zeroize();
     });
+
+    // Audit flush is best-effort; failure here must not leave the secret
+    // unguarded (N2).
+    if let Err(e) = with_session(&state, |s| {
+        s.log_event_deferred(audit::TOTP_COPIED, &format!("复制 TOTP 密钥：{title}"));
+        s.flush_audit()
+    }) {
+        eprintln!("copy_totp_secret: audit flush failed (non-fatal): {e}");
+    }
 
     Ok(())
 }

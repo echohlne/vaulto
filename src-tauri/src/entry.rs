@@ -116,9 +116,10 @@ impl AuditEvent {
 
 /// Entry kind. New variants may be added in future versions;
 /// unknown variants round-trip safely as `Unknown` via `#[serde(other)]`.
-#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum EntryKind {
+    #[default]
     Login,
     #[serde(other)]
     Unknown,
@@ -130,12 +131,6 @@ impl std::fmt::Debug for EntryKind {
             EntryKind::Login => write!(f, "Login"),
             EntryKind::Unknown => write!(f, "Unknown"),
         }
-    }
-}
-
-impl Default for EntryKind {
-    fn default() -> Self {
-        EntryKind::Login
     }
 }
 
@@ -232,6 +227,10 @@ pub struct EntryInput {
     pub url: String,
     #[serde(default)]
     pub totp_secret: String,
+    /// When true, erase the existing TOTP secret on update.
+    /// Replaces the `"__CLEAR__"` magic string (N12).
+    #[serde(default)]
+    pub clear_totp: bool,
     pub notes: String,
     #[serde(default)]
     pub tags: Vec<String>,

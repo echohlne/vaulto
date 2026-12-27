@@ -23,6 +23,7 @@
     entry_deleted:          '删除条目',
     password_copied:        '复制密码',
     username_copied:        '复制用户名',
+    totp_copied:            '复制 TOTP 密钥',
     master_password_changed:'修改主密码',
     tag_renamed:            '重命名标签',
     tag_deleted:            '删除标签',

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { api, type EntryInput, type EntryMeta } from './api';
+  import { api, type EntryInput, type EntryMeta, errMsg } from './api';
   import PasswordGenerator from './PasswordGenerator.svelte';
 
   let {
@@ -41,8 +41,12 @@
       totpSecret = '';
       password   = '';
       // Load the TOTP secret separately — it is not part of EntryMeta.
-      if (entry !== null) {
-        api.getTotpSecret(entry.id).then(s => { totpSecret = s; }).catch(() => {});
+      // Guard against stale async responses when the user switches entries
+      // quickly (N13): only apply the result when the entry id hasn't changed.
+      if (entry !== null && id !== null) {
+        api.getTotpSecret(id).then(s => {
+          if (entry?.id === id) totpSecret = s;
+        }).catch(() => {});
       }
     });
   });
@@ -73,8 +77,13 @@
   }
 
   function handleClearTotp() {
-    clearTotp = true;
-    totpSecret = '';
+    // Toggle: first click marks the secret for removal, second click undoes it (N14).
+    if (clearTotp) {
+      clearTotp = false;
+    } else {
+      clearTotp = true;
+      totpSecret = '';
+    }
   }
 
   async function submit(e: SubmitEvent) {
@@ -91,15 +100,15 @@
     if (entry && pwTrimmed.length > 0) {
       if (!confirm('确认修改密码？此操作不可撤销。')) return;
     }
-    // R6: empty totp = keep existing; clearTotp sentinel = erase.
-    const totpPayload = clearTotp ? '__CLEAR__' : totpSecret.trim();
+    // R6/N12: empty totp = keep existing; explicit clear_totp flag = erase.
     const input: EntryInput = {
       title: title.trim(),
       kind: entry?.kind ?? 'login',
       username: username.trim(),
       password: pwTrimmed,
       url: url.trim(),
-      totp_secret: totpPayload,
+      totp_secret: clearTotp ? '' : totpSecret.trim(),
+      clear_totp: clearTotp,
       notes,
       tags,
     };
@@ -113,7 +122,7 @@
         onSave(meta.id);
       }
     } catch (e) {
-      error = String(e);
+      error = errMsg(e);
     } finally {
       saving = false;
     }
@@ -178,11 +187,13 @@
         />
         {#if entry && (totpSecret || clearTotp)}
           <button type="button" class="btn-icon btn-danger-sm" onclick={handleClearTotp}
-            title="清除 TOTP 密钥">🗑</button>
+            title={clearTotp ? '撤销清除（保留原密钥）' : '清除 TOTP 密钥'}>
+            {clearTotp ? '↩' : '🗑'}
+          </button>
         {/if}
       </div>
       {#if clearTotp}
-        <p class="pw-hint warn">⚠ 保存后将清除 TOTP 密钥</p>
+        <p class="pw-hint warn">⚠ 保存后将清除 TOTP 密钥（点 ↩ 可撤销）</p>
       {:else if entry}
         <p class="pw-hint muted">留空则保持原密钥不变</p>
       {/if}

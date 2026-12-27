@@ -46,27 +46,21 @@ pub fn generate(opts: &GenerateOptions) -> Result<String, String> {
 
     let chars: Vec<char> = charset.chars().collect();
     let mut rng = rand::thread_rng();
-    let mut password: Vec<char> = (0..opts.length)
-        .map(|_| chars[rng.gen_range(0..chars.len())])
-        .collect();
 
-    // Guarantee at least one char from each selected class.
-    // We overwrite positions sequentially (before shuffling), so each
-    // replacement lands in a unique slot.  We re-check after each placement
-    // because an earlier placement might have accidentally satisfied a later
-    // class (unlikely but theoretically possible with large charsets).
-    use rand::seq::SliceRandom;
-    let mut next_slot = 0usize;
+    // Guarantee at least one char from each selected class by pre-seeding one
+    // character per class, then filling the remaining slots from the merged
+    // charset, and finally shuffling (N7). Pre-seeding cannot be invalidated by
+    // later placements, unlike the previous overwrite-in-place approach.
+    let mut password: Vec<char> = Vec::with_capacity(opts.length);
     for class in &classes {
         let class_chars: Vec<char> = class.chars().collect();
-        if !password.iter().any(|c| class_chars.contains(c)) {
-            // Overwrite the next available slot with a guaranteed char.
-            if next_slot < password.len() {
-                password[next_slot] = class_chars[rng.gen_range(0..class_chars.len())];
-                next_slot += 1;
-            }
-        }
+        password.push(class_chars[rng.gen_range(0..class_chars.len())]);
     }
+    while password.len() < opts.length {
+        password.push(chars[rng.gen_range(0..chars.len())]);
+    }
+
+    use rand::seq::SliceRandom;
     password.shuffle(&mut rng);
 
     Ok(password.into_iter().collect())

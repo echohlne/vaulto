@@ -22,8 +22,43 @@ export interface EntryInput {
   password: string;
   url: string;
   totp_secret: string;
+  /** When true, erase the existing TOTP secret on update (backend field clear_totp). */
+  clear_totp?: boolean;
   notes: string;
   tags: string[];
+}
+
+/** Structured rejection payload returned by Tauri invoke for AppError. */
+export interface VaultErrorPayload {
+  code?: string;
+  message?: string;
+}
+
+/**
+ * Extract a user-facing message from an invoke rejection.
+ * The backend serializes AppError as `{ code, message }`; older/foreign errors
+ * may be Error objects or plain strings (N1).
+ */
+export function errMsg(e: unknown): string {
+  if (e == null) return '操作失败';
+  if (typeof e === 'object') {
+    const obj = e as VaultErrorPayload;
+    if (typeof obj.message === 'string' && obj.message.trim()) {
+      return obj.message;
+    }
+  }
+  let s = e instanceof Error ? e.message : String(e);
+  s = s.replace(/^(Uncaught\s+)?(Error:\s*)?/i, '').trim();
+  return s || '操作失败';
+}
+
+/** Extract the machine-readable code from a structured rejection, '' otherwise. */
+export function errCode(e: unknown): string {
+  if (e && typeof e === 'object') {
+    const code = (e as VaultErrorPayload).code;
+    if (typeof code === 'string') return code;
+  }
+  return '';
 }
 
 /** Format a timestamp string from Rust in the user's LOCAL timezone. */

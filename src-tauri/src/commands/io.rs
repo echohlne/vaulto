@@ -124,6 +124,10 @@ pub async fn import_vault(
         for row in rows {
             match row {
                 Ok(r) => {
+                    // Surface TOTP warnings without counting as a skip (N10).
+                    if let Some(w) = r.totp_warning {
+                        errors.push(w);
+                    }
                     let key = (r.title.clone(), r.username.clone());
                     if seen.contains(&key) {
                         errors.push(format!("跳过重复条目：{}", r.title));
@@ -137,6 +141,7 @@ pub async fn import_vault(
                         password: r.password,
                         url: r.url,
                         totp_secret: r.totp_secret,
+                        clear_totp: false,
                         notes: r.notes,
                         tags: r.tags,
                     }) {

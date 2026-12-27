@@ -110,6 +110,12 @@ pub async fn change_master_password(
         if inner.session.is_none() {
             return Err(AppError::Locked);
         }
+        // N4: check throttle at entry — same gate as unlock.
+        if let Some(wait) = remaining_cooldown(&inner) {
+            return Err(AppError::Throttled(format!(
+                "尝试次数过多，请 {wait} 秒后再试"
+            )));
+        }
     }
     touch(&state);
     if new_password.chars().count() < 8 {
