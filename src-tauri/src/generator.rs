@@ -31,10 +31,10 @@ pub fn generate(opts: &GenerateOptions) -> Result<String, String> {
         charset.push_str(SYMBOL);
     }
     if charset.is_empty() {
-        return Err("at least one character set must be selected".into());
+        return Err("至少需要选择一种字符类型".into());
     }
     if opts.length < 4 || opts.length > 128 {
-        return Err("length must be between 4 and 128".into());
+        return Err("密码长度必须在 4 到 128 之间".into());
     }
 
     let classes: Vec<&str> = [opts.use_upper, opts.use_lower, opts.use_digit, opts.use_symbol]

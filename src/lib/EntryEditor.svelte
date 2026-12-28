@@ -14,6 +14,17 @@
     onCancel: () => void;
   } = $props();
 
+  /** Field length caps — mirror the backend validation limits in
+   *  src-tauri/src/entry.rs (named consts there). Keep both sides in sync. */
+  const LIMITS = {
+    title: 200,
+    username: 200,
+    password: 1000,
+    url: 500,
+    tag: 30,
+    tagsMax: 20,
+  } as const;
+
   let title = $state('');
   let username = $state('');
   let password = $state('');
@@ -48,13 +59,15 @@
   });
 
   let pwTrimmed = $derived(password.trim());
-  let pwHasSpaces = $derived(entry !== null && password.length > 0 && pwTrimmed !== password);
-  let pwEffectivelyEmpty = $derived(entry !== null && password.length > 0 && pwTrimmed === '');
+  /** True when the raw password differs from its trimmed form (leading/trailing spaces will be stripped on save). */
+  let pwHasEdgeSpaces = $derived(entry !== null && password.length > 0 && pwTrimmed !== password);
+  /** True when the password field has content but it is all whitespace (kept as "leave unchanged"). */
+  let pwIsWhitespaceOnly = $derived(entry !== null && password.length > 0 && pwTrimmed === '');
 
   function commitTagDraft() {
     const parts = tagDraft.split(/[,，]/).map(t => t.trim()).filter(Boolean);
     for (const p of parts) {
-      if (!tags.includes(p) && tags.length < 20) tags = [...tags, p];
+      if (!tags.includes(p) && tags.length < LIMITS.tagsMax) tags = [...tags, p];
     }
     tagDraft = '';
   }
@@ -129,12 +142,12 @@
   <form onsubmit={submit}>
     <div class="field-group">
       <label class="label" for="f-title">标题 *</label>
-      <input id="f-title" type="text" maxlength="200" bind:value={title} placeholder="如：GitHub" />
+      <input id="f-title" type="text" maxlength={LIMITS.title} bind:value={title} placeholder="如：GitHub" />
     </div>
 
     <div class="field-group">
       <label class="label" for="f-user">用户名</label>
-      <input id="f-user" type="text" maxlength="200" bind:value={username} placeholder="登录名 / 邮箱" autocomplete="username" />
+      <input id="f-user" type="text" maxlength={LIMITS.username} bind:value={username} placeholder="登录名 / 邮箱" autocomplete="username" />
     </div>
 
     <div class="field-group">
@@ -143,22 +156,22 @@
         <input
           id="f-pw"
           type={showPw ? 'text' : 'password'}
-          maxlength="1000"
+          maxlength={LIMITS.password}
           bind:value={password}
           placeholder={entry ? '留空保持原密码' : '密码'}
           autocomplete="new-password"
         />
-        <button type="button" class="btn-icon-sm" onclick={() => (showPw = !showPw)}
+        <button type="button" class="pw-row-btn" onclick={() => (showPw = !showPw)}
           title={showPw ? '隐藏密码' : '显示密码'}>
           {#if showPw}<Icon name="eyeoff" size={14} />{:else}<Icon name="eye" size={14} />{/if}
         </button>
-        <button type="button" class="btn-icon-sm" onclick={() => (showGen = !showGen)}
+        <button type="button" class="pw-row-btn" onclick={() => (showGen = !showGen)}
           title="密码生成器"><Icon name="dice" size={14} /></button>
       </div>
       {#if entry}
-        {#if pwEffectivelyEmpty}
+        {#if pwIsWhitespaceOnly}
           <p class="hint warn">全为空格，将视为留空（保持原密码不变）</p>
-        {:else if pwHasSpaces}
+        {:else if pwHasEdgeSpaces}
           <p class="hint warn">首尾含空格，保存时会自动去除</p>
         {:else if pwTrimmed.length > 0}
           <p class="hint ok">将更新密码</p>
@@ -183,7 +196,7 @@
           disabled={clearTotp}
         />
         {#if entry && (totpSecret || clearTotp)}
-          <button type="button" class={['btn-icon-sm', clearTotp && 'active-undo'].join(' ')}
+          <button type="button" class={['pw-row-btn', clearTotp && 'active-undo'].join(' ')}
             onclick={handleClearTotp}
             title={clearTotp ? '撤销清除（保留原密钥）' : '清除 TOTP 密钥'}>
             {#if clearTotp}<Icon name="undo" size={14} />{:else}<Icon name="trash" size={14} />{/if}
@@ -199,7 +212,7 @@
 
     <div class="field-group">
       <label class="label" for="f-url">网址</label>
-      <input id="f-url" type="text" maxlength="500" bind:value={url} placeholder="https://…" />
+      <input id="f-url" type="text" maxlength={LIMITS.url} bind:value={url} placeholder="https://…" />
     </div>
 
     <div class="field-group">
@@ -215,7 +228,7 @@
           class="tag-input"
           type="text"
           placeholder={tags.length === 0 ? '输入后按回车添加' : ''}
-          maxlength="30"
+          maxlength={LIMITS.tag}
           bind:value={tagDraft}
           onkeydown={onTagKeydown}
           onblur={commitTagDraft}
@@ -277,16 +290,16 @@
   .pw-row { display: flex; gap: 6px; align-items: center; }
   .pw-row input { flex: 1; }
 
-  .btn-icon-sm {
+  .pw-row-btn {
     display: flex; align-items: center; justify-content: center;
     width: 36px; height: 36px; flex-shrink: 0;
     background: var(--panel-soft); border: 1px solid var(--line-strong);
     border-radius: var(--radius-s); cursor: pointer; color: var(--ink-3);
     transition: all .15s ease;
   }
-  .btn-icon-sm:hover { background: var(--bg); border-color: var(--accent); color: var(--accent); }
-  .btn-icon-sm:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .btn-icon-sm.active-undo {
+  .pw-row-btn:hover { background: var(--bg); border-color: var(--accent); color: var(--accent); }
+  .pw-row-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .pw-row-btn.active-undo {
     background: var(--success-soft); border-color: var(--success); color: var(--success);
   }
 
@@ -352,11 +365,5 @@
   .btn-ghost:hover { background: var(--bg); color: var(--ink-2); }
   .btn-ghost:disabled { cursor: not-allowed; opacity: .45; }
 
-  .spinner {
-    display: inline-block; width: 12px; height: 12px;
-    border: 2px solid rgba(255,255,255,.45); border-top-color: #fff;
-    border-radius: 50%; animation: spin .7s linear infinite;
-  }
-  .spinner-dark { border-color: rgba(255,255,255,.4); border-top-color: #fff; }
-  @keyframes spin { to { transform: rotate(360deg); } }
+  /* .spinner / .spinner-dark / @keyframes spin live in theme.css (global). */
 </style>

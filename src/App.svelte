@@ -121,26 +121,37 @@
     const isAutoFill = !nativeExportPath || /vaulto_backup_\d+\.vaulto$/.test(nativeExportPath);
     if (!isAutoFill) return;
     try {
-      const csv = await api.defaultExportPath(ieFormat);
-      const ts = Math.floor(Date.now() / 1000);
-      nativeExportPath = csv.replace(/[^\\/]+$/, `vaulto_backup_${ts}.vaulto`);
+      nativeExportPath = await api.defaultNativeExportPath();
     } catch { /* non-fatal */ }
   }
 
-  async function doNativeExport() {
-    ieError = ''; nativeSaved = '';
-    if (!nativeExportPath.trim()) { ieError = '请填写备份文件路径'; return; }
-    if (!confirm('将导出一份加密的 Vaulto 备份文件（需用当前主密码恢复）。确认导出？')) return;
-    ieSaving = true; ieOp = 'native-export';
+  // ---- Shared IO-operation runner -------------------------------------------
+  // One state machine drives every import/export channel: validate → confirm →
+  // run → file_exists → confirm overwrite → retry → finally reset.
+  interface IeOpConfig {
+    op: 'export' | 'import' | 'native-export' | 'native-import';
+    confirmMsg: string;
+    allowOverwriteRetry?: boolean;
+    doneMsg?: string;
+    run: (overwrite: boolean) => Promise<void>;
+    onSuccess: () => void;
+  }
+
+  async function runIeOp(cfg: IeOpConfig) {
+    ieError = ''; nativeSaved = ''; exportResult = null; importResult = null;
+    if (!confirm(cfg.confirmMsg)) return;
+    ieSaving = true; ieOp = cfg.op;
     try {
-      await api.exportVaultNative(nativeExportPath.trim(), false);
-      nativeSaved = '备份已导出';
+      await cfg.run(false);
+      if (cfg.doneMsg) nativeSaved = cfg.doneMsg;
+      cfg.onSuccess();
     } catch (e) {
-      if (errCode(e) === 'file_exists') {
+      if (cfg.allowOverwriteRetry && errCode(e) === 'file_exists') {
         if (confirm('目标文件已存在。确认覆盖？')) {
           try {
-            await api.exportVaultNative(nativeExportPath.trim(), true);
-            nativeSaved = '备份已导出';
+            await cfg.run(true);
+            if (cfg.doneMsg) nativeSaved = cfg.doneMsg;
+            cfg.onSuccess();
           } catch (e2) {
             ieError = errMsg(e2);
           }
@@ -153,19 +164,50 @@
     }
   }
 
+  async function doExport() {
+    if (!exportPath.trim()) { ieError = '请填写导出文件路径'; return; }
+    await runIeOp({
+      op: 'export',
+      confirmMsg: '导出的 CSV 为明文密码文件，请妥善保管并在使用后删除。确认导出？',
+      allowOverwriteRetry: true,
+      run: overwrite => api.exportVault(ieFormat, exportPath.trim(), overwrite)
+        .then(n => { exportResult = n; }),
+      onSuccess: () => {},
+    });
+  }
+
+  async function doImport() {
+    if (!importPath.trim()) { ieError = '请填写导入文件路径'; return; }
+    await runIeOp({
+      op: 'import',
+      confirmMsg: '导入的条目将追加到当前密码库，不会删除已有数据。确认导入？',
+      run: () => api.importVault(ieFormat, importPath.trim())
+        .then(r => { importResult = r; }),
+      onSuccess: () => { loadEntries(); },
+    });
+  }
+
+  async function doNativeExport() {
+    if (!nativeExportPath.trim()) { ieError = '请填写备份文件路径'; return; }
+    await runIeOp({
+      op: 'native-export',
+      confirmMsg: '将导出一份加密的 Vaulto 备份文件（需用当前主密码恢复）。确认导出？',
+      allowOverwriteRetry: true,
+      doneMsg: '备份已导出',
+      run: overwrite => api.exportVaultNative(nativeExportPath.trim(), overwrite),
+      onSuccess: () => {},
+    });
+  }
+
   async function doNativeImport() {
-    ieError = ''; nativeSaved = '';
     if (!nativeImportPath.trim()) { ieError = '请填写备份文件路径'; return; }
-    if (!confirm('导入备份将替换当前密码库文件，替换将在重启 Vaulto 后生效。确认导入？')) return;
-    ieSaving = true; ieOp = 'native-import';
-    try {
-      await api.importVaultNative(nativeImportPath.trim());
-      nativeSaved = '备份已导入，重启 Vaulto 后生效';
-    } catch (e) {
-      ieError = errMsg(e);
-    } finally {
-      ieSaving = false; ieOp = '';
-    }
+    await runIeOp({
+      op: 'native-import',
+      confirmMsg: '导入备份将替换当前密码库文件，替换将在重启 Vaulto 后生效。确认导入？',
+      doneMsg: '备份已导入，重启 Vaulto 后生效',
+      run: () => api.importVaultNative(nativeImportPath.trim()),
+      onSuccess: () => {},
+    });
   }
 
   // ---- Scheduled backup ------------------------------------------------------
@@ -183,6 +225,33 @@
     { value: 2592000, label: '每 30 天' },
   ];
 
+  // ---- Settings save-with-feedback helper ------------------------------------
+  // One shared runner for every settings section that persists a value and
+  // flashes a 2-second "已保存" indicator (backup interval, auto-lock, …).
+  const savedFeedbackTimers: Partial<Record<'backup' | 'autoLock', ReturnType<typeof setTimeout>>> = {};
+
+  async function saveSetting(
+    key: 'backup' | 'autoLock',
+    run: () => Promise<void>,
+    setSaving: (v: boolean) => void,
+    setError: (v: string) => void,
+    setSaved: (v: boolean) => void,
+  ) {
+    setError('');
+    setSaved(false);
+    setSaving(true);
+    try {
+      await run();
+      setSaved(true);
+      if (savedFeedbackTimers[key]) clearTimeout(savedFeedbackTimers[key]);
+      savedFeedbackTimers[key] = setTimeout(() => setSaved(false), 2000);
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function loadBackupSettings() {
     try {
       backupSecs = await api.getBackupInterval();
@@ -190,17 +259,13 @@
   }
 
   async function saveBackupInterval() {
-    backupError = ''; backupSaved = false;
-    backupSaving = true;
-    try {
-      await api.setBackupInterval(backupSecs);
-      backupSaved = true;
-      setTimeout(() => { backupSaved = false; }, 2000);
-    } catch (e) {
-      backupError = errMsg(e);
-    } finally {
-      backupSaving = false;
-    }
+    await saveSetting(
+      'backup',
+      () => api.setBackupInterval(backupSecs),
+      v => { backupSaving = v; },
+      v => { backupError = v; },
+      v => { backupSaved = v; },
+    );
   }
 
   async function backupNow() {
@@ -213,45 +278,6 @@
       backupError = errMsg(e);
     } finally {
       backupSaving = false;
-    }
-  }
-
-  async function doExport() {
-    ieError = ''; exportResult = null;
-    if (!exportPath.trim()) { ieError = '请填写导出文件路径'; return; }
-    if (!confirm('导出的 CSV 为明文密码文件，请妥善保管并在使用后删除。确认导出？')) return;
-    ieSaving = true; ieOp = 'export';
-    try {
-      exportResult = await api.exportVault(ieFormat, exportPath.trim(), false);
-    } catch (e) {
-      if (errCode(e) === 'file_exists') {
-        if (confirm('目标文件已存在。确认覆盖？')) {
-          try {
-            exportResult = await api.exportVault(ieFormat, exportPath.trim(), true);
-          } catch (e2) {
-            ieError = errMsg(e2);
-          }
-        }
-      } else {
-        ieError = errMsg(e);
-      }
-    } finally {
-      ieSaving = false; ieOp = '';
-    }
-  }
-
-  async function doImport() {
-    ieError = ''; importResult = null;
-    if (!importPath.trim()) { ieError = '请填写导入文件路径'; return; }
-    if (!confirm('导入的条目将追加到当前密码库，不会删除已有数据。确认导入？')) return;
-    ieSaving = true; ieOp = 'import';
-    try {
-      importResult = await api.importVault(ieFormat, importPath.trim());
-      await loadEntries();
-    } catch (e) {
-      ieError = errMsg(e);
-    } finally {
-      ieSaving = false; ieOp = '';
     }
   }
 
@@ -418,40 +444,37 @@
   }
 
   async function saveAutoLockOptions() {
-    autoLockError = ''; autoLockSaved = false;
-    autoLockSaving = true;
-    try {
-      await api.setAutoLockOptions(autoLockIdle, autoLockUnfocus);
-      autoLockSaved = true;
-      setTimeout(() => { autoLockSaved = false; }, 2000);
-    } catch (e) {
-      autoLockError = errMsg(e);
-    } finally {
-      autoLockSaving = false;
-    }
+    await saveSetting(
+      'autoLock',
+      () => api.setAutoLockOptions(autoLockIdle, autoLockUnfocus),
+      v => { autoLockSaving = v; },
+      v => { autoLockError = v; },
+      v => { autoLockSaved = v; },
+    );
   }
 
-  function openSettings() {
-    settingsLockedOnly = false;
-    oldPw = ''; newPw = ''; newPw2 = ''; pwError = '';
+  function initSettingsCommon() {
     dirError = '';
     ieError = ''; exportResult = null; importResult = null;
     nativeSaved = ''; backupNowResult = '';
     autoLockError = ''; autoLockSaved = false;
     loadVaultDir();
-    refreshExportPath();
-    refreshNativeExportPath();
     loadAutoLockOptions();
     loadBackupSettings();
+  }
+
+  function openSettings() {
+    settingsLockedOnly = false;
+    oldPw = ''; newPw = ''; newPw2 = ''; pwError = '';
+    initSettingsCommon();
+    refreshExportPath();
+    refreshNativeExportPath();
     showSettings = true;
   }
 
   function openStorageSettings() {
     settingsLockedOnly = true;
-    dirError = '';
-    loadVaultDir();
-    loadAutoLockOptions();
-    loadBackupSettings();
+    initSettingsCommon();
     showSettings = true;
   }
 
@@ -586,7 +609,7 @@
             <span class="strength-label" style:color={createStrength.color}>{createStrength.label}</span>
             <div class="strength-track">
               <div class="strength-fill" style:background={createStrength.color}
-                style:width={createStrength.label === '弱' ? '33%' : createStrength.label === '中' ? '66%' : '100%'}></div>
+                style:width={createStrength.width}></div>
             </div>
           </div>
         {/if}
@@ -1003,15 +1026,7 @@
   }
 
   /* ---- Spinner ---------------------------------------------------------- */
-  .spinner {
-    display: inline-block; width: 12px; height: 12px;
-    border: 2px solid rgba(255, 255, 255, .45); border-top-color: #fff;
-    border-radius: 50%;
-    animation: spin .7s linear infinite;
-    vertical-align: -2px; margin-right: 6px;
-  }
-  .spinner-dark { border-color: rgba(255,255,255,.4); border-top-color: #fff; }
-  @keyframes spin { to { transform: rotate(360deg); } }
+  /* .spinner / .spinner-dark / @keyframes spin live in theme.css (global) */
 
   /* ---- App layout & topbar ---------------------------------------------- */
   .app-layout { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
@@ -1085,18 +1100,7 @@
   .empty-glyph { opacity: .3; color: var(--ink-3); display: flex; }
 
   /* ---- Settings modal ---------------------------------------------------- */
-  .modal-overlay {
-    position: fixed; inset: 0;
-    background: rgba(11, 18, 32, .5);
-    backdrop-filter: blur(3px);
-    display: flex; align-items: center; justify-content: center;
-    z-index: 100;
-  }
-  .modal-card {
-    background: var(--panel); border-radius: var(--radius-l);
-    display: flex; flex-direction: column;
-    box-shadow: var(--shadow-l);
-  }
+  /* .modal-overlay / .modal-card base styles live in theme.css (global). */
   .modal-card h2 { margin: 0; font-size: 16px; font-weight: 700; color: var(--ink); }
 
   .settings-card {
@@ -1108,13 +1112,7 @@
     flex-shrink: 0; padding-bottom: 16px;
     border-bottom: 1px solid var(--line);
   }
-  .btn-icon-sm {
-    background: none; border: none; cursor: pointer;
-    color: var(--ink-4); padding: 6px; border-radius: var(--radius-s);
-    display: flex; align-items: center;
-    transition: background .15s ease, color .15s ease;
-  }
-  .btn-icon-sm:hover { background: var(--bg); color: var(--ink-2); }
+  /* .btn-icon-sm base styles live in theme.css (global). */
 
   .settings-body {
     display: flex; flex-direction: column; gap: 0;

@@ -225,6 +225,7 @@ pub fn run() {
             commands::io::set_vault_location,
             commands::io::reset_vault_location,
             commands::io::default_export_path,
+            commands::io::default_native_export_path,
             commands::io::export_vault,
             commands::io::import_vault,
             commands::io::export_vault_native,

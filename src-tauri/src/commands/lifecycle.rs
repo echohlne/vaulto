@@ -122,6 +122,13 @@ pub async fn unlock(
             inner.unlock_locked_until = None;
             inner.last_active = std::time::Instant::now();
             inner.session = Some(session);
+            // Flush pending native-import audit event if set while vault was locked.
+            if inner.pending_native_import {
+                inner.pending_native_import = false;
+                if let Some(ref mut s) = inner.session {
+                    let _ = s.log_event(audit::NATIVE_IMPORTED, "导入加密备份（已替换密码库文件）");
+                }
+            }
             events::emit(&app, events::VAULT_UNLOCKED);
             Ok(())
         }

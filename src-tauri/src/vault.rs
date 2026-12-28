@@ -30,8 +30,53 @@ const V2_OFF_SALT: usize = 13;        // = 1 + 4 + 4 + 4
 const V2_OFF_WRAP_NONCE: usize = V2_OFF_SALT + crypto::SALT_LEN;
 const V2_OFF_WRAPPED_DEK: usize = V2_OFF_WRAP_NONCE + crypto::NONCE_LEN;
 
+/// Minimum plausible length of a complete v2 vault blob (header + data nonce
+/// + at least one GCM tag block), used by native-import validation.
+pub const V2_MIN_BLOB_LEN: usize = V2_HEADER_LEN + crypto::NONCE_LEN + 16;
+
 /// Maximum number of audit events retained in the vault file.
 const MAX_AUDIT_EVENTS: usize = 500;
+
+/// Entry field length limits — single source of truth; mirrors frontend LIMITS in EntryEditor.svelte.
+pub const MAX_TITLE_CHARS: usize = 200;
+pub const MAX_PASSWORD_CHARS: usize = 1000;
+pub const MAX_USERNAME_CHARS: usize = 200;
+pub const MAX_URL_CHARS: usize = 500;
+pub const MAX_NOTES_CHARS: usize = 5000;
+pub const MAX_TAG_CHARS: usize = 30;
+pub const MAX_TAGS: usize = 20;
+
+/// Validate all fields of an EntryInput in one place.
+/// Called by add(), add_silent(), and update() — single source of truth.
+fn validate_entry_input(input: &crate::entry::EntryInput) -> Result<(), VaultError> {
+    if input.title.trim().is_empty() {
+        return Err(VaultError::Invalid("标题不能为空".into()));
+    }
+    if input.title.chars().count() > MAX_TITLE_CHARS {
+        return Err(VaultError::Invalid(format!("标题不能超过 {MAX_TITLE_CHARS} 个字符")));
+    }
+    if !input.password.is_empty() && input.password.chars().count() > MAX_PASSWORD_CHARS {
+        return Err(VaultError::Invalid(format!("密码不能超过 {MAX_PASSWORD_CHARS} 个字符")));
+    }
+    if input.username.chars().count() > MAX_USERNAME_CHARS {
+        return Err(VaultError::Invalid(format!("用户名不能超过 {MAX_USERNAME_CHARS} 个字符")));
+    }
+    if input.url.chars().count() > MAX_URL_CHARS {
+        return Err(VaultError::Invalid(format!("网址不能超过 {MAX_URL_CHARS} 个字符")));
+    }
+    if input.notes.chars().count() > MAX_NOTES_CHARS {
+        return Err(VaultError::Invalid(format!("备注不能超过 {MAX_NOTES_CHARS} 个字符")));
+    }
+    if input.tags.len() > MAX_TAGS {
+        return Err(VaultError::Invalid(format!("标签数量不能超过 {MAX_TAGS} 个")));
+    }
+    for tag in &input.tags {
+        if tag.chars().count() > MAX_TAG_CHARS {
+            return Err(VaultError::Invalid(format!("标签「{tag}」不能超过 {MAX_TAG_CHARS} 个字符")));
+        }
+    }
+    Ok(())
+}
 
 /// KDF parameter safety bounds — values outside these ranges indicate a
 /// corrupt or maliciously crafted file; we reject rather than OOM/hang.
@@ -193,23 +238,6 @@ pub fn reset_vault_dir(delete_custom: bool) -> Result<(), String> {
 
 /// Keep at most this many timestamped vault-backup-*.enc files.
 const MAX_SCHEDULED_BACKUPS: usize = 7;
-
-/// Configured backup interval in seconds; None = off.
-pub fn get_backup_interval() -> Option<u64> {
-    let paths = VaultPaths::resolve_default();
-    paths
-        .read_config()
-        .backup_every_secs
-        .filter(|s| *s > 0)
-}
-
-/// Persist the backup interval (None disables scheduled backups).
-pub fn set_backup_interval(secs: Option<u64>) -> Result<(), String> {
-    let paths = VaultPaths::resolve_default();
-    let mut cfg = paths.read_config();
-    cfg.backup_every_secs = secs;
-    paths.write_config(&cfg)
-}
 
 /// Unix timestamp embedded in the newest existing backup file, if any.
 fn last_backup_ts(paths: &VaultPaths) -> Option<u64> {
@@ -759,12 +787,7 @@ impl VaultSession {
     /// The caller must invoke `log_event` once after all adds to trigger persist.
     /// Returns Err if length limits are violated (same rules as add()).
     pub fn add_silent(&mut self, input: crate::entry::EntryInput) -> Result<(), VaultError> {
-        if input.title.chars().count() > 200 {
-            return Err(VaultError::Invalid("标题不能超过 200 个字符".into()));
-        }
-        if !input.password.is_empty() && input.password.chars().count() > 1000 {
-            return Err(VaultError::Invalid("密码不能超过 1000 个字符".into()));
-        }
+        validate_entry_input(&input)?;
         let now = now_iso();
         let totp = normalize_totp_or_keep(&input.totp_secret, "");
         let entry = Entry {
@@ -799,12 +822,7 @@ impl VaultSession {
         &mut self,
         input: crate::entry::EntryInput,
     ) -> Result<crate::entry::EntryMeta, VaultError> {
-        if input.title.chars().count() > 200 {
-            return Err(VaultError::Invalid("标题不能超过 200 个字符".into()));
-        }
-        if !input.password.is_empty() && input.password.chars().count() > 1000 {
-            return Err(VaultError::Invalid("密码不能超过 1000 个字符".into()));
-        }
+        validate_entry_input(&input)?;
         let now = now_iso();
         let title = input.title.clone();
         let totp = normalize_totp_or_keep(&input.totp_secret, "");
@@ -828,12 +846,7 @@ impl VaultSession {
     }
 
     pub fn update(&mut self, id: &str, input: crate::entry::EntryInput) -> Result<(), VaultError> {
-        if input.title.chars().count() > 200 {
-            return Err(VaultError::Invalid("标题不能超过 200 个字符".into()));
-        }
-        if !input.password.is_empty() && input.password.chars().count() > 1000 {
-            return Err(VaultError::Invalid("密码不能超过 1000 个字符".into()));
-        }
+        validate_entry_input(&input)?;
         let entry = self
             .entries
             .iter_mut()

@@ -21,6 +21,8 @@ pub mod audit {
     pub const EXPORTED: &str = "exported";
     pub const IMPORTED: &str = "imported";
     pub const BACKUP_CREATED: &str = "backup_created";
+    pub const NATIVE_EXPORTED: &str = "native_exported";
+    pub const NATIVE_IMPORTED: &str = "native_imported";
 
     /// User-facing label for an action code; unknown codes fall back to the
     /// raw code so new actions stay visible even before a label is added.
@@ -42,6 +44,8 @@ pub mod audit {
             EXPORTED => "导出条目",
             IMPORTED => "导入条目",
             BACKUP_CREATED => "自动备份",
+            NATIVE_EXPORTED => "导出加密备份",
+            NATIVE_IMPORTED => "导入加密备份",
             _ => return action.to_string(),
         };
         s.to_string()
@@ -69,6 +73,9 @@ pub mod audit {
                 TAG_DELETED,
                 EXPORTED,
                 IMPORTED,
+                BACKUP_CREATED,
+                NATIVE_EXPORTED,
+                NATIVE_IMPORTED,
             ];
             let mut labels: Vec<String> = codes.iter().map(|c| label(c)).collect();
             labels.sort();

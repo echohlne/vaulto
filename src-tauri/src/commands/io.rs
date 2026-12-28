@@ -4,10 +4,36 @@ use crate::error::AppError;
 use crate::import_export::ImportResult;
 use tauri::State;
 
-use super::{with_session, with_session_ref, AppState};
+use super::{lock_inner, with_session, with_session_ref, AppState};
 
-/// Maximum accepted import file size (10 MiB).
+/// Maximum accepted import file size (10 MiB) for CSV imports.
 const MAX_IMPORT_SIZE: u64 = 10 * 1024 * 1024;
+/// Maximum accepted file size for native vault imports (64 MiB).
+const MAX_NATIVE_IMPORT_SIZE: u64 = 64 * 1024 * 1024;
+
+/// Allowed backup interval values in seconds (0 = disabled).
+const ALLOWED_BACKUP_SECS: [u64; 4] = [86400, 259200, 604800, 2592000];
+
+/// Allowed auto-lock values in seconds — mirrors the frontend selects.
+/// idle: 0 = default (300s). unfocus: 0 = disabled.
+const ALLOWED_IDLE_LOCK_SECS: [u64; 5] = [0, 60, 300, 900, 1800];
+const ALLOWED_UNFOCUS_LOCK_SECS: [u64; 5] = [0, 30, 60, 120, 300];
+
+/// Shared helper: write `bytes` to `path`, respecting `overwrite`.
+fn write_export_file(path: &std::path::Path, bytes: &[u8], overwrite: bool) -> Result<(), AppError> {
+    if !overwrite && path.exists() {
+        return Err(AppError::FileExists);
+    }
+    std::fs::write(path, bytes).map_err(|e| AppError::Io(format!("写入文件失败：{e}")))
+}
+
+/// Shared config read-mutate-write helper.
+fn with_config_mut(f: impl FnOnce(&mut crate::storage::VaultoConfig)) -> Result<(), AppError> {
+    let paths = crate::storage::VaultPaths::resolve_default();
+    let mut cfg = paths.read_config();
+    f(&mut cfg);
+    paths.write_config(&cfg).map_err(AppError::Io)
+}
 
 #[tauri::command]
 pub fn list_audit_logs(state: State<AppState>) -> Result<Vec<AuditEvent>, AppError> {
@@ -25,9 +51,6 @@ pub fn set_vault_location(
     delete_old: bool,
     _state: State<AppState>,
 ) -> Result<(), AppError> {
-    // Directory migration is allowed in both locked and unlocked state.
-    // The running session's path is frozen until the next launch; the new
-    // path takes effect on restart. No lock required.
     crate::vault::set_vault_dir(&new_dir, delete_old).map_err(AppError::Io)
 }
 
@@ -36,13 +59,8 @@ pub fn reset_vault_location(_state: State<AppState>) -> Result<(), AppError> {
     crate::vault::reset_vault_dir(false).map_err(AppError::Io)
 }
 
-#[tauri::command]
-pub fn default_export_path(format: String) -> String {
-    let name = if format == "onepassword" {
-        "1password"
-    } else {
-        "bitwarden"
-    };
+/// Build a desktop-relative timestamped export path.
+fn timestamped_export_path(stem: &str, ext: &str) -> String {
     let base = dirs::desktop_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| std::path::PathBuf::from("."));
@@ -50,9 +68,20 @@ pub fn default_export_path(format: String) -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    base.join(format!("vaulto_{name}_{ts}.csv"))
+    base.join(format!("{stem}_{ts}.{ext}"))
         .to_string_lossy()
         .into_owned()
+}
+
+#[tauri::command]
+pub fn default_export_path(format: String) -> String {
+    let name = if format == "onepassword" { "1password" } else { "bitwarden" };
+    timestamped_export_path(&format!("vaulto_{name}"), "csv")
+}
+
+#[tauri::command]
+pub fn default_native_export_path() -> String {
+    timestamped_export_path("vaulto-backup", "vaulto")
 }
 
 #[tauri::command(async)]
@@ -70,11 +99,8 @@ pub async fn export_vault(
     };
     let count = entries.len() as u32;
     let out_path = std::path::PathBuf::from(&path);
-    if !overwrite && out_path.exists() {
-        return Err(AppError::FileExists);
-    }
     let bytes = crate::import_export::with_bom(&content);
-    std::fs::write(&out_path, bytes).map_err(|e| AppError::Io(format!("写入文件失败：{e}")))?;
+    write_export_file(&out_path, &bytes, overwrite)?;
     with_session(&state, |s| {
         s.log_event(
             audit::EXPORTED,
@@ -117,7 +143,6 @@ pub async fn import_vault(
         for row in rows {
             match row {
                 Ok(r) => {
-                    // Surface TOTP warnings without counting as a skip (N10).
                     if let Some(w) = r.totp_warning {
                         errors.push(w);
                     }
@@ -159,72 +184,105 @@ pub async fn import_vault(
             &format!("从 {path} 导入 {imported} 条条目（{format}），跳过 {skipped} 条"),
         )
     })?;
-    Ok(ImportResult {
-        imported,
-        skipped,
-        errors,
-    })
+    Ok(ImportResult { imported, skipped, errors })
 }
 
 /// Export in Vaulto's native encrypted format: a plain copy of vault.enc.
-/// The exported file is itself encrypted (same keys) and can be imported
-/// back with the original master password — no plaintext ever leaves.
 #[tauri::command]
-pub fn export_vault_native(path: String, overwrite: bool) -> Result<(), AppError> {
+pub fn export_vault_native(path: String, overwrite: bool, state: State<AppState>) -> Result<(), AppError> {
     let src = crate::vault::vault_path();
     if !src.exists() {
         return Err(AppError::Invalid("密码库文件不存在".into()));
     }
+    let blob = std::fs::read(&src).map_err(|e| AppError::Io(format!("读取密码库失败：{e}")))?;
     let dest = std::path::PathBuf::from(&path);
-    if !overwrite && dest.exists() {
-        return Err(AppError::FileExists);
-    }
-    std::fs::copy(&src, &dest)
-        .map(|_| ())
-        .map_err(|e| AppError::Io(format!("导出失败：{e}")))
+    write_export_file(&dest, &blob, overwrite)?;
+    // Audit best-effort: only possible while a session is open (logs live in
+    // the encrypted vault). A locked-vault export is not auditable by design.
+    let _ = with_session(&state, |s| {
+        s.log_event(audit::NATIVE_EXPORTED, &format!("导出加密备份至 {path}"))
+    });
+    Ok(())
 }
 
-/// Import a Vaulto native backup (.vaulto): copy over vault.enc and reload
-/// on the next launch.  The current session is preserved; the new file takes
-/// effect after restart.
+/// Validate that `blob` looks like a Vaulto vault (known version byte,
+/// minimum length). Accepts v0 (headerless salt+nonce+ct), v1 and v2.
+fn validate_vault_blob(blob: &[u8]) -> bool {
+    use crate::crypto::{NONCE_LEN, SALT_LEN};
+    if blob.is_empty() {
+        return false;
+    }
+    match blob[0] {
+        0x02 => blob.len() >= crate::vault::V2_MIN_BLOB_LEN,
+        0x01 | 0x00 => blob.len() >= 1 + SALT_LEN + NONCE_LEN + 16,
+        // v0: headerless — first byte is a salt byte (any value); accept if
+        // it's at least salt+nonce+tag long.
+        _ => blob.len() >= SALT_LEN + NONCE_LEN + 16,
+    }
+}
+
+/// Import a Vaulto native backup (.vaulto): atomically replace vault.enc and
+/// restart to load the new vault. Requires the vault to be locked first.
 #[tauri::command]
-pub fn import_vault_native(path: String) -> Result<(), AppError> {
+pub fn import_vault_native(path: String, state: State<AppState>) -> Result<(), AppError> {
+    // Reject while unlocked — the running session holds the old DEK and would
+    // silently diverge from the newly written file until restart.
+    {
+        let inner = lock_inner(&state);
+        if inner.session.is_some() {
+            return Err(AppError::Invalid(
+                "请先锁定密码库再导入备份，重启后新文件将生效".into(),
+            ));
+        }
+    }
     let meta = std::fs::metadata(&path)
         .map_err(|e| AppError::Io(format!("读取文件信息失败：{e}")))?;
-    if meta.len() > 64 * 1024 * 1024 {
-        return Err(AppError::Invalid("文件过大，最大支持 64 MiB".into()));
+    if meta.len() > MAX_NATIVE_IMPORT_SIZE {
+        return Err(AppError::Invalid(format!(
+            "文件过大（{} 字节），最大支持 64 MiB",
+            meta.len()
+        )));
     }
-    let dest = crate::vault::vault_path();
-    // Atomic overwrite: write to tmp then rename.
-    let tmp = dest.with_extension("enc.import.tmp");
-    std::fs::copy(&path, &tmp)
-        .map_err(|e| AppError::Io(format!("复制文件失败：{e}")))?;
-    std::fs::rename(&tmp, &dest)
-        .map_err(|e| AppError::Io(format!("替换密码库失败：{e}")))?;
+    let blob = std::fs::read(&path)
+        .map_err(|e| AppError::Io(format!("读取备份文件失败：{e}")))?;
+    if !validate_vault_blob(&blob) {
+        return Err(AppError::Invalid("文件不是有效的 Vaulto 备份".into()));
+    }
+    // Use write_blob_atomic so the .bak chain is preserved.
+    let paths = crate::storage::VaultPaths::resolve_default();
+    paths.write_blob_atomic(&blob).map_err(AppError::Io)?;
+    // The vault is locked here, so audit events (stored inside the encrypted
+    // vault) cannot be appended yet. Record a pending marker; the unlock
+    // command flushes it as a NATIVE_IMPORTED event once a session opens.
+    lock_inner(&state).pending_native_import = true;
     Ok(())
 }
 
 #[tauri::command]
 pub fn get_backup_interval() -> u64 {
-    crate::vault::get_backup_interval().unwrap_or(0)
+    let cfg = crate::storage::VaultPaths::resolve_default().read_config();
+    cfg.backup_every_secs.filter(|&s| s > 0).unwrap_or(0)
 }
 
 #[tauri::command]
 pub fn set_backup_interval(secs: u64) -> Result<(), AppError> {
-    let v = if secs == 0 { None } else { Some(secs) };
-    crate::vault::set_backup_interval(v).map_err(AppError::Io)
+    if secs != 0 && !ALLOWED_BACKUP_SECS.contains(&secs) {
+        return Err(AppError::Invalid(
+            "备份间隔无效，请选择：每天、每3天、每周或每30天".into(),
+        ));
+    }
+    with_config_mut(|cfg| {
+        cfg.backup_every_secs = if secs == 0 { None } else { Some(secs) };
+    })
 }
 
 /// Auto-lock options returned to the frontend.
 #[derive(serde::Serialize)]
 pub struct AutoLockOptions {
-    /// Idle auto-lock delay in seconds (0 = disabled / use default).
     pub idle_lock_secs: u64,
-    /// Unfocus auto-lock delay in seconds (0 = disabled).
     pub unfocus_lock_secs: u64,
 }
 
-/// Return the current auto-lock config (None fields fall back to defaults).
 #[tauri::command]
 pub fn get_auto_lock_options() -> AutoLockOptions {
     let cfg = crate::storage::VaultPaths::resolve_default().read_config();
@@ -234,30 +292,75 @@ pub fn get_auto_lock_options() -> AutoLockOptions {
     }
 }
 
-/// Persist auto-lock delays. 0 means "disabled" for unfocus; for idle, 0
-/// is treated as "restore default" (300 s) since permanent idle-lock disable
-/// is not a useful setting.
 #[tauri::command]
 pub fn set_auto_lock_options(idle_lock_secs: u64, unfocus_lock_secs: u64) -> Result<(), AppError> {
-    let paths = crate::storage::VaultPaths::resolve_default();
-    let mut cfg = paths.read_config();
-    cfg.idle_lock_secs = if idle_lock_secs == 0 {
-        None
-    } else {
-        Some(idle_lock_secs)
-    };
-    cfg.unfocus_lock_secs = Some(unfocus_lock_secs);
-    paths.write_config(&cfg).map_err(AppError::Io)
+    if !ALLOWED_IDLE_LOCK_SECS.contains(&idle_lock_secs) {
+        return Err(AppError::Invalid(
+            "无操作锁定时间无效，请从提供的选项中选择".into(),
+        ));
+    }
+    if !ALLOWED_UNFOCUS_LOCK_SECS.contains(&unfocus_lock_secs) {
+        return Err(AppError::Invalid(
+            "失焦锁定时间无效，请从提供的选项中选择".into(),
+        ));
+    }
+    with_config_mut(|cfg| {
+        cfg.idle_lock_secs = if idle_lock_secs == 0 { None } else { Some(idle_lock_secs) };
+        cfg.unfocus_lock_secs = Some(unfocus_lock_secs);
+    })
 }
 
 #[tauri::command]
 pub fn run_backup_now(state: State<AppState>) -> Result<String, AppError> {
     let name = crate::vault::run_scheduled_backup().map_err(AppError::Io)?;
     if !name.is_empty() {
-        // Best-effort audit log — ignore persist errors for backup events.
         let _ = with_session(&state, |s| {
-            s.log_event(crate::entry::audit::BACKUP_CREATED, &format!("手动备份：{name}"))
+            s.log_event(audit::BACKUP_CREATED, &format!("手动备份：{name}"))
         });
     }
     Ok(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_interval_zero_is_allowed() {
+        // 0 means "off" — should not be rejected
+        assert!(set_backup_interval(0).is_ok());
+    }
+
+    #[test]
+    fn backup_interval_allowed_values_accepted() {
+        for &v in &ALLOWED_BACKUP_SECS {
+            // We can't test the full persist without a real config file,
+            // but we can verify the validation gate passes for each value
+            // by ensuring it doesn't return Invalid.
+            // The actual write may fail (no config dir in test), but the
+            // validation portion (which is what we care about) is exercised.
+            if let Err(AppError::Invalid(_)) = set_backup_interval(v) {
+                panic!("valid interval {v} was rejected");
+            }
+        }
+    }
+
+    #[test]
+    fn backup_interval_arbitrary_value_rejected() {
+        assert!(matches!(
+            set_backup_interval(12345),
+            Err(AppError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn validate_vault_blob_rejects_empty() {
+        assert!(!validate_vault_blob(&[]));
+    }
+
+    #[test]
+    fn validate_vault_blob_rejects_too_short() {
+        // A v2 header requires V2_MIN_BLOB_LEN bytes; a 10-byte blob must fail.
+        assert!(!validate_vault_blob(&[0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    }
 }

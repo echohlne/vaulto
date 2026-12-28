@@ -11,27 +11,8 @@ pub mod entries;
 pub mod io;
 pub mod lifecycle;
 
-// Re-export all commands so lib.rs can use commands::xxx paths unchanged.
-// (The invoke_handler references the canonical module paths, so these
-// re-exports exist for API convenience; allow the unused-import lint.)
-#[allow(unused_imports)]
-pub use clipboard::{copy_password, copy_totp_secret, copy_username, generate_password};
-#[allow(unused_imports)]
-pub use entries::{
-    add_entry, delete_entry, delete_tag, get_password, get_totp_secret, list_entries, rename_tag,
-    update_entry,
-};
-#[allow(unused_imports)]
-pub use io::{
-    default_export_path, export_vault, export_vault_native, import_vault, import_vault_native,
-    list_audit_logs, reset_vault_location, set_vault_location,
-    get_backup_interval, set_backup_interval, run_backup_now,
-    get_auto_lock_options, set_auto_lock_options,
-};
-#[allow(unused_imports)]
-pub use lifecycle::{
-    change_master_password, create_vault, lock, unlock, unlock_cooldown, vault_status,
-};
+// Command re-exports were removed: lib.rs's invoke_handler references the
+// canonical module paths (`commands::io::foo`) and nothing else consumes them.
 
 // ---------------------------------------------------------------------------
 // Single-lock AppState
@@ -48,6 +29,9 @@ pub struct AppStateInner {
     pub last_auth_attempt: Option<Instant>,
     /// Rate gate: last clipboard copy command time.
     pub last_copy_at: Option<Instant>,
+    /// Set by import_vault_native while vault is locked; flushed as audit
+    /// event on the next successful unlock.
+    pub pending_native_import: bool,
 }
 
 pub struct AppState {
@@ -66,6 +50,7 @@ impl AppState {
                 clip_secret: None,
                 last_auth_attempt: None,
                 last_copy_at: None,
+                pending_native_import: false,
             }),
         }
     }
