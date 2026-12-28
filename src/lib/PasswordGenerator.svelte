@@ -28,7 +28,7 @@
   <div class="controls">
     <label>
       长度 <strong>{length}</strong>
-      <input type="range" min="4" max="128" bind:value={length} />
+      <input type="range" min="12" max="128" bind:value={length} />
     </label>
     <label><input type="checkbox" bind:checked={useUpper} /> 大写 A–Z</label>
     <label><input type="checkbox" bind:checked={useLower} /> 小写 a–z</label>

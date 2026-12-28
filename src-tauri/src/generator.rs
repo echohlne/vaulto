@@ -33,8 +33,8 @@ pub fn generate(opts: &GenerateOptions) -> Result<String, String> {
     if charset.is_empty() {
         return Err("至少需要选择一种字符类型".into());
     }
-    if opts.length < 4 || opts.length > 128 {
-        return Err("密码长度必须在 4 到 128 之间".into());
+    if opts.length < 12 || opts.length > 128 {
+        return Err("密码长度必须在 12 到 128 之间".into());
     }
 
     let classes: Vec<&str> = [opts.use_upper, opts.use_lower, opts.use_digit, opts.use_symbol]
@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn generate_too_short() {
-        assert!(generate(&opts(3, true, true, true, false)).is_err());
+        assert!(generate(&opts(11, true, true, true, false)).is_err());
     }
 
     #[test]
@@ -124,10 +124,9 @@ mod tests {
 
     #[test]
     fn generate_guarantees_every_selected_class() {
-        // With all four classes enabled and length exactly equal to the class
-        // count, each class must be represented — every character position
-        // must come from a distinct class.
-        let pw = generate(&opts(4, true, true, true, true)).unwrap();
+        // With all four classes enabled at the minimum length, every class
+        // must still be represented — pre-seeding one char per class guarantees this.
+        let pw = generate(&opts(12, true, true, true, true)).unwrap();
         let chars: Vec<char> = pw.chars().collect();
         let has_upper = chars.iter().any(|c| c.is_ascii_uppercase());
         let has_lower = chars.iter().any(|c| c.is_ascii_lowercase());
@@ -142,7 +141,7 @@ mod tests {
     #[test]
     fn generate_guarantees_classes_over_many_runs() {
         for _ in 0..200 {
-            let pw = generate(&opts(8, true, false, true, true)).unwrap();
+            let pw = generate(&opts(12, true, false, true, true)).unwrap();
             let has_upper = pw.chars().any(|c| c.is_ascii_uppercase());
             let has_digit = pw.chars().any(|c| c.is_ascii_digit());
             let has_symbol = pw.chars().any(|c| !c.is_ascii_alphanumeric());
