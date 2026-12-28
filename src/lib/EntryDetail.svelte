@@ -47,7 +47,7 @@
   }
 
   async function confirmDelete() {
-    if (confirm(`确认删除「${entry.title}」？此操作不可撤销。`)) {
+    if (confirm(`将永久删除条目「${entry.title}」且不可恢复。确认删除？`)) {
       onDelete();
     }
   }

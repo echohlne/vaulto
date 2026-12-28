@@ -168,7 +168,7 @@
     if (!exportPath.trim()) { ieError = '请填写导出文件路径'; return; }
     await runIeOp({
       op: 'export',
-      confirmMsg: '导出的 CSV 为明文密码文件，请妥善保管并在使用后删除。确认导出？',
+      confirmMsg: '导出的 CSV 包含明文密码，使用后请立即删除。确认导出？',
       allowOverwriteRetry: true,
       run: overwrite => api.exportVault(ieFormat, exportPath.trim(), overwrite)
         .then(n => { exportResult = n; }),

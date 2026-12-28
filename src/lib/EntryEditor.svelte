@@ -106,7 +106,7 @@
       return;
     }
     if (entry && pwTrimmed.length > 0) {
-      if (!confirm('确认修改密码？此操作不可撤销。')) return;
+      if (!confirm('将立即覆盖该条目的原密码。确认修改密码？')) return;
     }
     const input: EntryInput = {
       title: title.trim(),
