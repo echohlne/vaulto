@@ -679,6 +679,8 @@ fn migrate_plaintext(
 /// The data ciphertext is preserved byte-for-byte; only the header changes.
 /// Returns the new header bytes for the caller to swap into the in-memory session.
 fn change_password_at(paths: &VaultPaths, old: &str, new: &str) -> Result<Vec<u8>, VaultError> {
+    // Serialise the entire read-modify-write under the vault IO lock (X3).
+    let _io_guard = crate::storage::vault_write_guard();
     let mut blob = paths.read_blob().map_err(VaultError::Io)?;
     if blob.first() != Some(&CURRENT_VERSION) {
         // Legacy file: load (validates old password, migrates to v2 on disk).
@@ -704,7 +706,9 @@ fn change_password_at(paths: &VaultPaths, old: &str, new: &str) -> Result<Vec<u8
     let mut new_blob = new_header.clone();
     new_header.zeroize();
     new_blob.extend_from_slice(&blob[V2_HEADER_LEN..]);
-    paths.write_blob_atomic(&new_blob).map_err(VaultError::Io)?;
+    paths
+        .write_blob_atomic_locked(&new_blob)
+        .map_err(VaultError::Io)?;
     // Return the new header so the command layer can swap it into the session.
     Ok(new_blob[..V2_HEADER_LEN].to_vec())
 }

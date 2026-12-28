@@ -3,7 +3,7 @@
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { api, type EntryMeta, type ImportResult, errMsg, errCode } from './lib/api';
   import { checkPasswordStrength } from './lib/strength';
-  import { VAULT_AUTO_LOCKED } from './lib/events';
+  import { VAULT_AUTO_LOCKED, VAULT_LOCKED } from './lib/events';
   import EntryList from './lib/EntryList.svelte';
   import EntryDetail from './lib/EntryDetail.svelte';
   import EntryEditor from './lib/EntryEditor.svelte';
@@ -466,9 +466,34 @@
     }
   }
 
+  // ---- .bak recovery (X14) -----------------------------------------------
+  let bakExists = $state(false);
+  let bakRestoring = $state(false);
+  let bakRestoreError = $state('');
+  let bakConfirmOpen = $state(false);
+
+  async function checkBakExists() {
+    try { bakExists = await api.bakExists(); } catch { bakExists = false; }
+  }
+
+  async function doRestoreFromBak() {
+    bakRestoreError = '';
+    bakRestoring = true;
+    try {
+      await api.restoreFromBak();
+      bakExists = false;
+      bakRestoreError = '';
+      // Settings stay open — user will re-unlock with the restored vault.
+    } catch (e) {
+      bakRestoreError = errMsg(e);
+    } finally {
+      bakRestoring = false;
+    }
+  }
+
   // ---- Auto-lock config ---------------------------------------------------
-  // idle: seconds before locking on inactivity (0 = use default 300s label)
-  // unfocus: seconds before locking on window blur (0 = disabled)
+  // idle: seconds before locking on inactivity; default is an explicit 300.
+  // unfocus: seconds before locking on window blur (0 = disabled).
   let autoLockIdle = $state(300);
   let autoLockUnfocus = $state(120);
   let autoLockSaving = $state(false);
@@ -498,9 +523,11 @@
     ieError = ''; exportResult = null; importResult = null;
     nativeSaved = ''; backupNowResult = '';
     autoLockError = ''; autoLockSaved = false;
+    bakRestoreError = ''; bakConfirmOpen = false;
     loadVaultDir();
     loadAutoLockOptions();
     loadBackupSettings();
+    checkBakExists();
   }
 
   function openSettings() {
@@ -602,18 +629,28 @@
     return () => window.removeEventListener('keydown', handleKeydown);
   });
 
+  function handleLock() {
+    entries = [];
+    selectedId = null;
+    view = null;
+    status = 'Locked';
+    showSettings = false;
+    showAuditLog = false;
+    masterPassword = '';
+    oldPw = ''; newPw = ''; newPw2 = '';
+  }
+
   $effect(() => {
     let unlisten: (() => void) | null = null;
-    listen(VAULT_AUTO_LOCKED, () => {
-      entries = [];
-      selectedId = null;
-      view = null;
-      status = 'Locked';
-      showSettings = false;
-      showAuditLog = false;
-      masterPassword = '';
-      oldPw = ''; newPw = ''; newPw2 = '';
-    }).then(fn => { unlisten = fn; });
+    listen(VAULT_AUTO_LOCKED, handleLock)
+      .then(fn => { unlisten = fn; });
+    return () => { unlisten?.(); };
+  });
+
+  $effect(() => {
+    let unlisten: (() => void) | null = null;
+    listen(VAULT_LOCKED, handleLock)
+      .then(fn => { unlisten = fn; });
     return () => { unlisten?.(); };
   });
 </script>
@@ -928,9 +965,8 @@
           <div class="row">
             <span class="row-label">无操作锁定</span>
             <select class="input select" bind:value={autoLockIdle} disabled={autoLockSaving}>
-              <option value={0}>默认（5 分钟）</option>
+              <option value={300}>5 分钟（默认）</option>
               <option value={60}>1 分钟</option>
-              <option value={300}>5 分钟</option>
               <option value={900}>15 分钟</option>
               <option value={1800}>30 分钟</option>
             </select>
@@ -975,6 +1011,21 @@
           {#if backupNowResult}<p class="ie-ok">{backupNowResult}</p>{/if}
           {#if backupError}<p class="error">{backupError}</p>{/if}
         </section>
+
+        {#if bakExists}
+        <section class="settings-section">
+          <h3 class="section-title">备份恢复</h3>
+          <p class="settings-hint">检测到上次写入前的自动快照（vault.enc.bak）。如果当前密码库损坏，可从该快照恢复。<strong>仅在密码库已锁定时可用。</strong></p>
+          <div class="section-actions">
+            <button class="btn-sm-secondary" onclick={() => { bakConfirmOpen = true; }}
+              disabled={bakRestoring || status === 'Unlocked'}>
+              {bakRestoring ? '恢复中…' : '从快照恢复'}
+            </button>
+          </div>
+          {#if bakRestoreError}<p class="error">{bakRestoreError}</p>{/if}
+        </section>
+        {/if}
+
       </div>
 
       <div class="settings-footer">
@@ -1017,6 +1068,17 @@
       }
     }}
     onCancel={() => { ieOverwriteConfirm = false; ieOverwriteRun = null; ieOverwriteOnSuccess = null; }}
+  />
+{/if}
+
+{#if bakConfirmOpen}
+  <Confirm
+    message="将用 vault.enc.bak 快照替换当前密码库文件，且仅在锁定状态下可用。确认继续？"
+    confirmLabel="确认恢复"
+    cancelLabel="取消"
+    danger={true}
+    onConfirm={() => { bakConfirmOpen = false; doRestoreFromBak(); }}
+    onCancel={() => { bakConfirmOpen = false; }}
   />
 {/if}
 

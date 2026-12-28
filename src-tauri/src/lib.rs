@@ -38,19 +38,25 @@ pub fn run() {
                     std::thread::sleep(Duration::from_secs(15));
                     let state = handle.state::<AppState>();
 
-                    let cfg = crate::storage::VaultPaths::resolve_default().read_config();
-                    let idle_threshold =
-                        Duration::from_secs(cfg.idle_lock_secs.filter(|&s| s > 0).unwrap_or(300));
-                    let unfocus_threshold = cfg
-                        .unfocus_lock_secs
-                        .map(|s| {
-                            if s == 0 {
-                                None
-                            } else {
-                                Some(Duration::from_secs(s))
-                            }
-                        })
-                        .unwrap_or(Some(Duration::from_secs(120)));
+                    // Read config from cache (S10) — avoids a disk read every 15 seconds.
+                    let (idle_threshold, unfocus_threshold) = {
+                        let inner = commands::lock_inner(&state);
+                        let cfg = &inner.config_cache;
+                        let idle = Duration::from_secs(
+                            cfg.idle_lock_secs.filter(|&s| s > 0).unwrap_or(300),
+                        );
+                        let unfocus = cfg
+                            .unfocus_lock_secs
+                            .map(|s| {
+                                if s == 0 {
+                                    None
+                                } else {
+                                    Some(Duration::from_secs(s))
+                                }
+                            })
+                            .unwrap_or(Some(Duration::from_secs(120)));
+                        (idle, unfocus)
+                    };
 
                     let should_lock = {
                         let inner = commands::lock_inner(&state);
@@ -226,6 +232,8 @@ pub fn run() {
             commands::io::run_backup_now,
             commands::io::get_auto_lock_options,
             commands::io::set_auto_lock_options,
+            commands::io::bak_exists,
+            commands::io::restore_from_bak,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

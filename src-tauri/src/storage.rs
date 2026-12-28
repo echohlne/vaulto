@@ -7,8 +7,21 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+
+/// Serialises every vault-file write. `write_blob_atomic` acquires it
+/// internally; callers doing a full read-modify-write (change_password_at)
+/// acquire `vault_write_guard()` first and then call
+/// `write_blob_atomic_locked` to avoid a re-entrant deadlock (X3).
+static VAULT_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Acquire the vault IO write lock. Hold the guard across the whole
+/// read-modify-write sequence when re-encrypting the vault (X3).
+pub fn vault_write_guard() -> std::sync::MutexGuard<'static, ()> {
+    VAULT_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// Unencrypted sidecar config. Lives next to the DEFAULT vault directory —
 /// never inside the custom directory — so the app can always find it.
@@ -43,6 +56,10 @@ pub struct AuthState {
     /// successful unlock (Y8). Survives restart.
     #[serde(default)]
     pub pending_native_import: bool,
+    /// Set by restore_from_bak; flushed as BAK_RESTORED audit on next
+    /// successful unlock (X14). Survives restart.
+    #[serde(default)]
+    pub pending_bak_restored: bool,
 }
 
 fn auth_state_path() -> PathBuf {
@@ -220,10 +237,10 @@ impl VaultPaths {
         fs::read(&self.vault).map_err(|e| e.to_string())
     }
 
-    /// Atomic vault write: tmp + fsync, roll the current file into `.bak`,
-    /// then rename tmp over the vault path. A crash at any point leaves
-    /// either the old blob or the new one on disk.
-    pub fn write_blob_atomic(&self, blob: &[u8]) -> Result<(), String> {
+    /// Atomic vault write without acquiring `VAULT_WRITE_LOCK`.
+    /// Only call this when the caller already holds `vault_write_guard()`
+    /// (re-entrant acquisition would deadlock).
+    pub fn write_blob_atomic_locked(&self, blob: &[u8]) -> Result<(), String> {
         let tmp = self
             .vault
             .with_extension(format!("enc.{}.tmp", std::process::id()));
@@ -238,5 +255,11 @@ impl VaultPaths {
             fs::copy(&self.vault, &bak).map_err(|e| format!("写入备份失败：{e}"))?;
         }
         fs::rename(&tmp, &self.vault).map_err(|e| format!("替换密码库文件失败：{e}"))
+    }
+
+    /// Atomic vault write, serialised with `VAULT_WRITE_LOCK`.
+    pub fn write_blob_atomic(&self, blob: &[u8]) -> Result<(), String> {
+        let _guard = vault_write_guard();
+        self.write_blob_atomic_locked(blob)
     }
 }

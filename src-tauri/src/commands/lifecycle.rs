@@ -53,6 +53,7 @@ fn persist_auth_state(inner: &AppStateInner) {
         failed_unlocks: inner.failed_unlocks,
         locked_until_secs,
         pending_native_import: inner.pending_native_import,
+        pending_bak_restored: inner.pending_bak_restored,
     });
 }
 
@@ -159,6 +160,12 @@ pub async fn unlock(
                 inner.pending_native_import = false;
                 if let Some(ref mut s) = inner.session {
                     let _ = s.log_event(audit::NATIVE_IMPORTED, "导入加密备份（已替换密码库文件）");
+                }
+            }
+            if inner.pending_bak_restored {
+                inner.pending_bak_restored = false;
+                if let Some(ref mut s) = inner.session {
+                    let _ = s.log_event(audit::BAK_RESTORED, "从 .bak 备份恢复");
                 }
             }
             // Persist cleared auth state (failed_unlocks=0, no lockout, no pending import).

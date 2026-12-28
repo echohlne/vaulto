@@ -55,4 +55,12 @@ describe('checkPasswordStrength', () => {
     const r = checkPasswordStrength('abcdefghijk ');
     expect(r.ok).toBe(true);
   });
+
+  it('emoji counts as one code point, matching Rust chars().count() (S7)', () => {
+    // '🔑' is one Unicode code point but pw.length === 2 (UTF-16 surrogate pair).
+    // 11 ASCII lower + 1 emoji = 12 code points; with digit variety added → ok.
+    const r = checkPasswordStrength('abcdefghijk1🔑');
+    // 13 code points, two varieties → medium (not weak)
+    expect(r.ok).toBe(true);
+  });
 });

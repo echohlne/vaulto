@@ -32,6 +32,13 @@ pub struct AppStateInner {
     /// Set by import_vault_native while vault is locked; flushed as audit
     /// event on the next successful unlock.
     pub pending_native_import: bool,
+    /// Set by restore_from_bak while vault is locked; flushed as audit
+    /// event on the next successful unlock (X14).
+    pub pending_bak_restored: bool,
+    /// Cached copy of VaultoConfig so the auto-lock thread doesn't hit
+    /// disk on every 15-second tick (S10). Updated by update_config_cache()
+    /// after every config write.
+    pub config_cache: crate::storage::VaultoConfig,
 }
 
 pub struct AppState {
@@ -64,6 +71,8 @@ impl AppState {
                 last_auth_attempt: None,
                 last_copy_at: None,
                 pending_native_import: auth.pending_native_import,
+                pending_bak_restored: auth.pending_bak_restored,
+                config_cache: crate::storage::VaultPaths::resolve_default().read_config(),
             }),
         }
     }
@@ -194,6 +203,13 @@ pub fn lock_session(state: &AppState, app_handle: &tauri::AppHandle, detail: &st
         detail,
         crate::events::VAULT_LOCKED,
     );
+}
+
+/// Refresh the in-memory config cache after a successful config write (S10).
+/// Called by io.rs commands that modify the config.
+pub fn update_config_cache(state: &AppState) {
+    let cfg = crate::storage::VaultPaths::resolve_default().read_config();
+    lock_inner(state).config_cache = cfg;
 }
 
 // ---------------------------------------------------------------------------

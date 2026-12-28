@@ -27,7 +27,10 @@ export function checkPasswordStrength(pw: string): StrengthResult {
   const hasDigit = /[0-9]/.test(pw);
   const hasSymbol = hasAsciiSymbol(pw);
   const variety = [hasUpper, hasLower, hasDigit, hasSymbol].filter(Boolean).length;
-  if (pw.length < 12 || variety < 2) {
+  // Use Unicode code-point count ([...pw].length) to match Rust chars().count()
+  // so passwords containing emoji or multi-byte chars pass the same threshold (S7).
+  const len = [...pw].length;
+  if (len < 12 || variety < 2) {
     return {
       ok: false,
       hint: '主密码至少 12 位，且需包含大小写、数字或符号中的至少 2 种',
@@ -36,7 +39,7 @@ export function checkPasswordStrength(pw: string): StrengthResult {
       width: '33%',
     };
   }
-  if (pw.length < 16 || variety < 3) {
+  if (len < 16 || variety < 3) {
     return { ok: true, hint: '', label: '中', color: '#d97706', width: '66%' };
   }
   return { ok: true, hint: '', label: '强', color: '#16a34a', width: '100%' };

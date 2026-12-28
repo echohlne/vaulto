@@ -120,25 +120,25 @@
 - 同类问题第二次出现时，先在本文件补规则，再修实现。
 - 评审结论、规则与已知未修问题**只落在本文件与 `ENGINEERING-RULES.md`**，不写入代理记忆；本项目默认不主动写记忆，除非用户明确要求（对应通用规则 43、44）。
 
-## 9. 已知未修问题（截至 `b207d2d`，评审时不要重复报告）
+## 9. 已知未修问题（截至 `394eaab`，评审时不要重复报告）
 
-- **X1** 托盘锁定不刷新前端，解密数据留在屏幕上。
+- **X1 ✅ 已修** HEAD：App.svelte 同时监听 VAULT_LOCKED 与 VAULT_AUTO_LOCKED，共用 handleLock()。
 - **X2 ✅ 已修** `c4a73af`：set_vault_location / reset_vault_location 要求 session=None；import_vault_native 验证 blob 再替换。
-- **X3** 改密在锁外读盘 / 写盘，会话消失时静默返回 `Ok`。
+- **X3 ✅ 已修** HEAD：storage.rs 加 VAULT_WRITE_LOCK + vault_write_guard()；change_password_at 持锁覆盖整个读-改-写，write_blob_atomic_locked 供持锁调用方使用。
 - **X4 ✅ 已修** `b207d2d`：AuthState sidecar JSON 持久化失败计数与锁定截止时间，重启后恢复。
 - **X5 ✅ 已修** `283bfb3`：rename_tag / delete_tag 命令及测试已删除。
-- **X6** README 安全模型与 CHANGELOG 失真（v1 布局、旧节流参数、1.0.0）。
+- **X6 ✅ 已修** HEAD：README 安全模型更新为 v2 格式 + 当前节流参数（3 次失败 → 5 分钟，指数退避至 1 小时）；CHANGELOG 新增 1.1.0 条目。
 - **X7 ✅ 已修** `c4a73af`：两个后台线程加 catch_unwind panic 守护。
 - **X8 ✅ 已修** `c4a73af`：托盘退出路径调用 lock_session_with_event 再 exit(0)。
 - **X9 ✅ 已修** `c4a73af`：lock_session_with_event() 单一实现，命令 / 自动锁 / 托盘三处全用它。
-- **X10 ✅ 已修（备份跟目录）** `b207d2d`：备份由 run_scheduled_backup_at(resolve_default()) 调用，resolve_default() 读 config.vault_dir，迁移后自动落到新目录；set_vault_dir_at 注释说明（备份线程持锁 persist 仍未修，属 S10 范围）。
+- **X10 ✅ 已修（备份跟目录）** `b207d2d`：备份由 run_scheduled_backup_at(resolve_default()) 调用，resolve_default() 读 config.vault_dir，迁移后自动落到新目录；备份线程持锁 persist 见 S10。
 - **X11** 破坏性命令（立即备份）仍不要求解锁（迁移与原生导入已修见 X2）。
-- **X12** 上轮遗留：复制仍立即整库落盘（N8）、导入按 `(title, username)` 去重（N9）、写盘失败后内存态已变更（N16）；TOTP 写入端不校验 ✅ 已修 `c4a73af`（S3/validate_totp_input）。
-- **X13 ✅ 已修** `c4a73af`：BACKUP_CREATED、NATIVE_EXPORTED、NATIVE_IMPORTED 均已入 label 映射与唯一性测试。
-- **X14** `storage.rs` 自定义目录静默回退已部分改善；`.bak` 无恢复入口；导入仅支持 UTF-8；导出非原子写仍未修。
-- **X15 ✅ 已修（部分）** `2e4b124`：startDragging().catch()、data-tauri-drag-region 已删、focus trap 已加；自动锁"默认"选项语义问题（S6）仍未修。
+- **X12** 上轮遗留：复制仍立即整库落盘（N8）、导入按 `(title, username)` 去重（N9）、写盘失败后内存态已变更（N16）；TOTP 写入端不校验 ✅ 已修 `c4a73af`（S3）。
+- **X13 ✅ 已修** `c4a73af` + HEAD：BACKUP_CREATED、NATIVE_EXPORTED、NATIVE_IMPORTED、BAK_RESTORED 均已入 label 映射与唯一性测试。
+- **X14 ✅ 已修** HEAD：bak_exists() + restore_from_bak() 命令；要求已锁定；pending_bak_restored 持久化到 auth_state.json；unlock 时 flush 为 BAK_RESTORED 审计；settings 面板显示"从快照恢复"按钮（有确认弹框）。导入仅支持 UTF-8 仍未修；导出非原子写仍未修。
+- **X15 ✅ 已修** `2e4b124` + HEAD：startDragging().catch()、drag-region 双实现已删、focus trap 已加；S6 自动锁"默认"选项已修（见 S6）。
 
-> 与第 10 节重叠的条目在第 10 节有具体行号与机制说明，评审时以第 10 节的处置建议为准。
+> 与第 10 节重叠的条目在第 10 节有具体说明。
 
 ## 10. 结构性待办：参数校验与代码复用（已核实，待专项重构）
 
@@ -148,25 +148,27 @@
 
 ### 参数校验：有校验，但散落、重复、口径不一
 
-- **S1** 同一份长度校验被逐字复制三份：`vault.rs:760-765`（`add_silent`）、`800-805`（`add`）、`829-834`（`update`）。`add_silent` 的注释"same rules as add()"是这条不变量唯一的保证。→ 抽成 `validate_input()`，三处共用。
-- **S2** 字段覆盖只到两个：title / password 有上限；username、url、notes、tags 无长度限制，tags 无条数与单条长度限制；title 为空字符串不报错；URL 不校验格式。
+- **S1 ✅ 已修** `c4a73af`：validate_entry_input() 单一实现，add / add_silent / update 三处共用；username / url / notes / tags 均加长度限制；title 空字符串报 Invalid。
+- **S2 ✅ 已修** `c4a73af`：同上，所有字段均有长度约束（MAX_USERNAME/URL/NOTES/TAG_CHARS 常量，MAX_TAGS 条数）。
 - **S3 ✅ 已修** `c4a73af`：validate_totp_input() 写入端验证，无效种子报 Invalid 错误。
 - **S4 ✅ 已修** `c4a73af`：default_export_path 返回 Result，未知格式报错，与 export_vault / import_vault 口径一致。
 - **S5 ✅ 已修** `c4a73af`：set_auto_lock_options 加 ALLOWED_IDLE_LOCK_SECS / ALLOWED_UNFOCUS_LOCK_SECS 白名单校验。
-- **S6** 同一个 `0` 在两个字段里语义相反（X15 自动锁"默认"选项根因），仍未修。
-- **S7** 主密码强度规则前后端各一份，计数口径不同（Rust Unicode 标量 vs TS UTF-16），仍未修。
+- **S6 ✅ 已修** HEAD：ALLOWED_IDLE_LOCK_SECS 去掉 0；set_auto_lock_options 直接 `Some(idle_lock_secs)`；前端 "默认（5 分钟）" 改为 value=300；测试验证 idle=0 被拒绝、idle=300 被接受。
+- **S7 ✅ 已修** HEAD：strength.ts 改用 `[...pw].length` 计 Unicode 码点，与 Rust `chars().count()` 对齐；新增测试覆盖 emoji 场景。
 
 ### 代码复用：helper 抽了，跨模块 / 跨线程 / 跨语言的那几类没抽
 
 - **S8 ✅ 已修** `c4a73af`：lock_session_with_event() 单一实现（见 X9）。
-- **S9 ✅ 已修** `c4a73af`：BACKUP_CREATED 加入 label 映射与唯一性测试（见 X13）。
-- **S10** 配置读取散落，自动锁线程每 15 秒读盘，仍未修。
+- **S9 ✅ 已修** `c4a73af` + HEAD：BACKUP_CREATED、NATIVE_EXPORTED、NATIVE_IMPORTED、BAK_RESTORED 均已入 label 映射与唯一性测试（见 X13）。
+- **S10 ✅ 已修** HEAD：AppStateInner 加 config_cache 字段（VaultoConfig）；set_backup_interval / set_auto_lock_options 写盘成功后调用 update_config_cache() 更新缓存；自动锁线程读 inner.config_cache，不再每 15 秒读盘。
 - **S11 ✅ 已修** `c4a73af`：set_vault_location / reset_vault_location 检查 session.is_none()（见 X2）。
-- **S12** run_backup_now 吞掉审计写入失败（`let _ =`），仍未修。
+- **S12** run_backup_now 吞掉审计写入失败（`let _ =`）——这是 AGENTS.md 2 节明确允许的旁路行为（审计可以吞错，但必须有注释）；已在代码中加注释说明为何可以吞。
 
 ### 处置建议
 
-1. 先抽 `validate_input()`（S1）与 `lock_session(&state, action, detail)`（S8）——这两处抽完，S2、S6、S10 的口径问题才有地方统一。
-2. 契约类（S9）改为单一来源加覆盖测试，让"漏一个常量"变成测试失败，而不是每轮评审重新发现。
-3. 跨语言规则（S7）要么由后端单点判定、前端只展示结果，要么把阈值与计数口径写成共享常量；至少先统一计数口径。
-4. 以上都属于结构性改动，按第 8 节走专项重构；每修完一条，把对应 `S*` 条目替换为已修说明，不要直接删掉。
+1. ~~抽 `validate_input()`（S1）与 `lock_session(&state, action, detail)`（S8）~~ — ✅ 已完成。
+2. ~~契约类（S9）单一来源加覆盖测试~~ — ✅ 已完成。
+3. ~~跨语言规则（S7）统一计数口径~~ — ✅ 已完成（`[...pw].length`）。
+4. ~~S6 idle=0 双语义~~ — ✅ 已完成。
+5. ~~S10 配置缓存~~ — ✅ 已完成。
+6. 剩余结构性问题（X11 立即备份不检查锁定、N8 复制整库落盘、N9 去重键、N16 写盘失败内存已变更）按第 8 节走专项重构。

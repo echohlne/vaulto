@@ -12,23 +12,34 @@ Vault file is encrypted at rest with AES-256-GCM. The master password and derive
 - **One-click copy** of password and username via native clipboard (no WebView API)
 - **Clipboard auto-clear** — copied password wiped after 30 seconds
 - **Clipboard guard on lock** — clears clipboard only if Vaulto's password is still there
-- **Auto-lock** on 5 min inactivity or 2 min window unfocus
-- **Unlock throttle** — 5 attempts, then exponential backoff (5 s → 300 s)
+- **Auto-lock** on inactivity (default 5 min, configurable) or window unfocus (default 2 min, configurable)
+- **Configurable scheduled backups** — encrypted copies kept beside the vault (retention: 7)
+- **Unlock throttle** — 3 failures → 5-minute cooldown, doubling to a 1-hour cap, persisted across restarts
 - **Local-only** — no network requests; entry list avatars are generated locally
 - **Minimal attack surface** — no fs/shell/dialog Tauri plugins; capabilities limited to `core:default`
 
 ## Security model
 
+Vaulto uses a DEK-wrapping envelope (format v2):
+
 ```
-master_password → Argon2id (salt 16 B, m=64 MB, t=3, p=1) → 256-bit key
-key + random nonce (12 B) → AES-256-GCM → vault.enc
+master_password → Argon2id (random 16 B salt, m=64 MB, t=3, p=1) → 256-bit KEK
+KEK + AES-256-GCM → wraps a random 32-byte DEK
+DEK + AES-256-GCM → encrypts vault payload (entries + audit log)
 
-vault.enc layout: [0x01 version][salt 16 B][nonce 12 B][ciphertext + 16 B GCM tag]
+vault.enc layout (v2):
+  [0x02 version][m_kib:4][t:4][p:4][salt:16][wrap_nonce:12]
+  [wrapped_DEK:48][data_nonce:12][ciphertext + 16 B GCM tag]
 ```
 
-The salt is fixed on first creation and reused on every save so the vault can always be reopened with the correct password. Only the nonce is refreshed per write. Tampering with the ciphertext is detected by the GCM authentication tag.
+Changing the master password re-wraps the DEK without re-encrypting the data ciphertext. The GCM authentication tag detects any tampering. The vault IO lock serialises all reads and writes so concurrent or concurrent-then-write sequences (e.g. password change) cannot corrupt the file.
 
-Vault file location: `%APPDATA%\Vaulto\vault.enc`
+**Unlock throttle**: 3 consecutive failures trigger a 5-minute lockout; each further failure doubles the cooldown (exponential backoff, capped at 1 hour). Throttle state survives restart.
+
+**Master password policy**: minimum 12 characters with at least 2 of: uppercase, lowercase, digit, ASCII symbol.
+
+Vault file location: `%APPDATA%\Vaulto\vault.enc`  
+Backup snapshot (pre-write): `%APPDATA%\Vaulto\vault.enc.bak`
 
 ## Development
 

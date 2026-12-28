@@ -132,6 +132,10 @@ export const api = {
     invoke("get_auto_lock_options"),
   setAutoLockOptions: (idleLockSecs: number, unfocusLockSecs: number): Promise<void> =>
     invoke("set_auto_lock_options", { idleLockSecs, unfocusLockSecs }),
+  bakExists: (): Promise<boolean> =>
+    invoke("bak_exists"),
+  restoreFromBak: (): Promise<void> =>
+    invoke("restore_from_bak"),
 };
 
 /** Parse a YYYY-MM-DD string as local midnight (not UTC). */

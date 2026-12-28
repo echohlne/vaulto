@@ -15,8 +15,9 @@ const MAX_NATIVE_IMPORT_SIZE: u64 = 64 * 1024 * 1024;
 const ALLOWED_BACKUP_SECS: [u64; 4] = [86400, 259200, 604800, 2592000];
 
 /// Allowed auto-lock values in seconds — mirrors the frontend selects.
-/// idle: 0 = default (300s). unfocus: 0 = disabled.
-const ALLOWED_IDLE_LOCK_SECS: [u64; 5] = [0, 60, 300, 900, 1800];
+/// idle: no "0 = default" sentinel; default (300) is represented explicitly.
+/// unfocus: 0 = disabled.
+const ALLOWED_IDLE_LOCK_SECS: [u64; 4] = [60, 300, 900, 1800];
 const ALLOWED_UNFOCUS_LOCK_SECS: [u64; 5] = [0, 30, 60, 120, 300];
 
 /// Shared helper: write `bytes` to `path`, respecting `overwrite`.
@@ -308,8 +309,7 @@ pub fn get_backup_interval() -> u64 {
     cfg.backup_every_secs.filter(|&s| s > 0).unwrap_or(0)
 }
 
-#[tauri::command]
-pub fn set_backup_interval(secs: u64) -> Result<(), AppError> {
+fn set_backup_interval_inner(secs: u64) -> Result<(), AppError> {
     if secs != 0 && !ALLOWED_BACKUP_SECS.contains(&secs) {
         return Err(AppError::Invalid(
             "备份间隔无效，请选择：每天、每3天、每周或每30天".into(),
@@ -318,6 +318,13 @@ pub fn set_backup_interval(secs: u64) -> Result<(), AppError> {
     with_config_mut(|cfg| {
         cfg.backup_every_secs = if secs == 0 { None } else { Some(secs) };
     })
+}
+
+#[tauri::command]
+pub fn set_backup_interval(secs: u64, state: State<AppState>) -> Result<(), AppError> {
+    set_backup_interval_inner(secs)?;
+    super::update_config_cache(&state);
+    Ok(())
 }
 
 /// Auto-lock options returned to the frontend.
@@ -336,8 +343,10 @@ pub fn get_auto_lock_options() -> AutoLockOptions {
     }
 }
 
-#[tauri::command]
-pub fn set_auto_lock_options(idle_lock_secs: u64, unfocus_lock_secs: u64) -> Result<(), AppError> {
+fn set_auto_lock_options_inner(
+    idle_lock_secs: u64,
+    unfocus_lock_secs: u64,
+) -> Result<(), AppError> {
     if !ALLOWED_IDLE_LOCK_SECS.contains(&idle_lock_secs) {
         return Err(AppError::Invalid(
             "无操作锁定时间无效，请从提供的选项中选择".into(),
@@ -349,13 +358,20 @@ pub fn set_auto_lock_options(idle_lock_secs: u64, unfocus_lock_secs: u64) -> Res
         ));
     }
     with_config_mut(|cfg| {
-        cfg.idle_lock_secs = if idle_lock_secs == 0 {
-            None
-        } else {
-            Some(idle_lock_secs)
-        };
+        cfg.idle_lock_secs = Some(idle_lock_secs);
         cfg.unfocus_lock_secs = Some(unfocus_lock_secs);
     })
+}
+
+#[tauri::command]
+pub fn set_auto_lock_options(
+    idle_lock_secs: u64,
+    unfocus_lock_secs: u64,
+    state: State<AppState>,
+) -> Result<(), AppError> {
+    set_auto_lock_options_inner(idle_lock_secs, unfocus_lock_secs)?;
+    super::update_config_cache(&state);
+    Ok(())
 }
 
 #[tauri::command]
@@ -369,6 +385,41 @@ pub fn run_backup_now(state: State<AppState>) -> Result<String, AppError> {
     Ok(name)
 }
 
+/// Returns true if a `.bak` auto-snapshot exists alongside the current vault (X14).
+#[tauri::command]
+pub fn bak_exists() -> bool {
+    crate::storage::VaultPaths::resolve_default()
+        .bak_path()
+        .exists()
+}
+
+/// Replace vault.enc with vault.enc.bak (requires locked state).
+/// The .bak file is NOT deleted — it stays as a secondary copy.
+/// The audit event is deferred: vault is locked, so it is written as a pending
+/// flag and flushed as BAK_RESTORED on the next successful unlock (X14).
+#[tauri::command]
+pub fn restore_from_bak(state: State<AppState>) -> Result<(), AppError> {
+    {
+        let inner = lock_inner(&state);
+        if inner.session.is_some() {
+            return Err(AppError::Invalid("请先锁定密码库再从备份恢复".into()));
+        }
+    }
+    let paths = crate::storage::VaultPaths::resolve_default();
+    let bak = paths.bak_path();
+    if !bak.exists() {
+        return Err(AppError::Invalid("备份文件不存在".into()));
+    }
+    let blob = std::fs::read(&bak).map_err(|e| AppError::Io(format!("读取备份文件失败：{e}")))?;
+    if !validate_vault_blob(&blob) {
+        return Err(AppError::Invalid("备份文件不是有效的 Vaulto 密码库".into()));
+    }
+    paths.write_blob_atomic(&blob).map_err(AppError::Io)?;
+    // Vault is locked — defer the audit event to the next successful unlock.
+    lock_inner(&state).pending_bak_restored = true;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,7 +427,7 @@ mod tests {
     #[test]
     fn backup_interval_zero_is_allowed() {
         // 0 means "off" — should not be rejected
-        assert!(set_backup_interval(0).is_ok());
+        assert!(set_backup_interval_inner(0).is_ok());
     }
 
     #[test]
@@ -387,7 +438,7 @@ mod tests {
             // by ensuring it doesn't return Invalid.
             // The actual write may fail (no config dir in test), but the
             // validation portion (which is what we care about) is exercised.
-            if let Err(AppError::Invalid(_)) = set_backup_interval(v) {
+            if let Err(AppError::Invalid(_)) = set_backup_interval_inner(v) {
                 panic!("valid interval {v} was rejected");
             }
         }
@@ -396,9 +447,26 @@ mod tests {
     #[test]
     fn backup_interval_arbitrary_value_rejected() {
         assert!(matches!(
-            set_backup_interval(12345),
+            set_backup_interval_inner(12345),
             Err(AppError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn idle_lock_zero_is_rejected() {
+        // S6: 0 no longer means "default"; it must be rejected.
+        assert!(matches!(
+            set_auto_lock_options_inner(0, 120),
+            Err(AppError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn idle_lock_300_is_accepted() {
+        // 300 is the explicit "default" value now — must be in the whitelist.
+        if let Err(AppError::Invalid(_)) = set_auto_lock_options_inner(300, 120) {
+            panic!("idle=300 was rejected — must be in ALLOWED_IDLE_LOCK_SECS");
+        }
     }
 
     #[test]
