@@ -134,8 +134,8 @@ export const api = {
     invoke("set_auto_lock_options", { idleLockSecs, unfocusLockSecs }),
   bakExists: (): Promise<boolean> =>
     invoke("bak_exists"),
-  restoreFromBak: (): Promise<void> =>
-    invoke("restore_from_bak"),
+  restoreFromBak: (masterPassword: string): Promise<void> =>
+    invoke("restore_from_bak", { masterPassword }),
 };
 
 /** Parse a YYYY-MM-DD string as local midnight (not UTC). */

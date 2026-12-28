@@ -562,6 +562,26 @@ fn create_at(paths: &VaultPaths, master_password: &str) -> Result<(), String> {
     paths.write_blob_atomic(&blob)
 }
 
+/// Verify a master password against the `.bak` snapshot WITHOUT building a
+/// session — the auth gate for bak-restore on the locked screen. Decrypts and
+/// discards; no plaintext is returned, persisted, or logged.
+pub fn verify_bak_password_at(paths: &VaultPaths, master_password: &str) -> Result<(), VaultError> {
+    let bak = paths.bak_path();
+    if !bak.exists() {
+        return Err(VaultError::Io("备份文件不存在".into()));
+    }
+    let blob = fs::read(&bak).map_err(|e| VaultError::Io(format!("读取备份文件失败：{e}")))?;
+    if blob.first() == Some(&CURRENT_VERSION) {
+        decode_v2(master_password, &blob).map(|_| ())
+    } else {
+        decode_any(master_password, &blob).map(|_| ())
+    }
+}
+
+pub fn verify_bak_password(master_password: &str) -> Result<(), VaultError> {
+    verify_bak_password_at(&VaultPaths::resolve_default(), master_password)
+}
+
 fn load_at(paths: &VaultPaths, master_password: &str) -> Result<VaultSession, VaultError> {
     let blob = paths.read_blob().map_err(VaultError::Io)?;
     if blob.first() == Some(&CURRENT_VERSION) {

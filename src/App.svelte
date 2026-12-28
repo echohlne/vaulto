@@ -441,8 +441,9 @@
     }
   }
 
-  let settingsLockedOnly = $state(false);
   let settingsModalEl = $state<HTMLDivElement | null>(null);
+  // Standalone bak-recovery dialog shown from the locked screen.
+  let showBakRestore = $state(false);
 
   /** Minimal focus trap for the settings modal (X15): Tab cycles within the
    *  dialog; focus starts inside it when opened. Escape is handled by the
@@ -471,19 +472,29 @@
   let bakRestoring = $state(false);
   let bakRestoreError = $state('');
   let bakConfirmOpen = $state(false);
+  let bakPassword = $state('');
 
   async function checkBakExists() {
     try { bakExists = await api.bakExists(); } catch { bakExists = false; }
   }
 
+  async function openBakRestore() {
+    bakRestoreError = '';
+    bakConfirmOpen = false;
+    bakPassword = '';
+    await checkBakExists();
+    showBakRestore = true;
+  }
+
   async function doRestoreFromBak() {
     bakRestoreError = '';
+    if (!bakPassword) { bakRestoreError = '请输入主密码以验证身份'; return; }
     bakRestoring = true;
     try {
-      await api.restoreFromBak();
+      await api.restoreFromBak(bakPassword);
       bakExists = false;
-      bakRestoreError = '';
-      // Settings stay open — user will re-unlock with the restored vault.
+      bakPassword = '';
+      showBakRestore = false;
     } catch (e) {
       bakRestoreError = errMsg(e);
     } finally {
@@ -523,25 +534,16 @@
     ieError = ''; exportResult = null; importResult = null;
     nativeSaved = ''; backupNowResult = '';
     autoLockError = ''; autoLockSaved = false;
-    bakRestoreError = ''; bakConfirmOpen = false;
     loadVaultDir();
     loadAutoLockOptions();
     loadBackupSettings();
-    checkBakExists();
   }
 
   function openSettings() {
-    settingsLockedOnly = false;
     oldPw = ''; newPw = ''; newPw2 = ''; pwError = '';
     initSettingsCommon();
     refreshExportPath();
     refreshNativeExportPath();
-    showSettings = true;
-  }
-
-  function openStorageSettings() {
-    settingsLockedOnly = true;
-    initSettingsCommon();
     showSettings = true;
   }
 
@@ -593,6 +595,11 @@
   $effect(() => {
     function handleKeydown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
+        if (showBakRestore) {
+          e.preventDefault();
+          showBakRestore = false;
+          return;
+        }
         if (showSettings) {
           e.preventDefault();
           showSettings = false;
@@ -636,6 +643,7 @@
     status = 'Locked';
     showSettings = false;
     showAuditLog = false;
+    showBakRestore = false;
     masterPassword = '';
     oldPw = ''; newPw = ''; newPw2 = '';
   }
@@ -743,7 +751,7 @@
         </button>
       </form>
       {#if error}<p class="error">{error}</p>{/if}
-      <button type="button" class="auth-card-link" onclick={openStorageSettings}>恢复备份 / 存储设置</button>
+      <button type="button" class="auth-card-link" onclick={openBakRestore}>恢复备份</button>
     </div>
   </div>
 
@@ -830,7 +838,6 @@
       </div>
 
       <div class="settings-body">
-        {#if !settingsLockedOnly}
         <section class="settings-section">
           <h3 class="section-title">修改主密码</h3>
           <form onsubmit={submitChangePassword}>
@@ -854,7 +861,6 @@
             </div>
           </form>
         </section>
-        {/if}
 
         <section class="settings-section">
           <h3 class="section-title">数据目录</h3>
@@ -875,11 +881,10 @@
               </button>
             {/if}
           </div>
-          <p class="settings-hint">迁移后下次启动生效；原文件将复制到新目录，旧文件保留（建议手动删除）。</p>
+          <p class="settings-hint">迁移后自动锁定，需重新解锁；原文件将复制到新目录，旧文件保留（建议手动删除）。</p>
           {#if dirError}<p class="error">{dirError}</p>{/if}
         </section>
 
-        {#if !settingsLockedOnly}
         <section class="settings-section">
           <h3 class="section-title">导入 / 导出</h3>
           <p class="settings-hint">支持 Bitwarden CSV 和 1Password CSV 格式。导出为明文，请妥善保管。</p>
@@ -957,7 +962,6 @@
 
           {#if ieError}<p class="error">{ieError}</p>{/if}
         </section>
-        {/if}
 
         <section class="settings-section">
           <h3 class="section-title">自动锁定</h3>
@@ -1012,20 +1016,6 @@
           {#if backupError}<p class="error">{backupError}</p>{/if}
         </section>
 
-        {#if bakExists}
-        <section class="settings-section">
-          <h3 class="section-title">备份恢复</h3>
-          <p class="settings-hint">检测到上次写入前的自动快照（vault.enc.bak）。如果当前密码库损坏，可从该快照恢复。<strong>仅在密码库已锁定时可用。</strong></p>
-          <div class="section-actions">
-            <button class="btn-sm-secondary" onclick={() => { bakConfirmOpen = true; }}
-              disabled={bakRestoring || status === 'Unlocked'}>
-              {bakRestoring ? '恢复中…' : '从快照恢复'}
-            </button>
-          </div>
-          {#if bakRestoreError}<p class="error">{bakRestoreError}</p>{/if}
-        </section>
-        {/if}
-
       </div>
 
       <div class="settings-footer">
@@ -1071,15 +1061,48 @@
   />
 {/if}
 
-{#if bakConfirmOpen}
-  <Confirm
-    message="将用 vault.enc.bak 快照替换当前密码库文件，且仅在锁定状态下可用。确认继续？"
-    confirmLabel="确认恢复"
-    cancelLabel="取消"
-    danger={true}
-    onConfirm={() => { bakConfirmOpen = false; doRestoreFromBak(); }}
-    onCancel={() => { bakConfirmOpen = false; }}
-  />
+{#if showBakRestore}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <div class="modal-overlay" onclick={() => { showBakRestore = false; bakPassword = ''; }}
+    role="dialog" aria-modal="true" tabindex="-1">
+    <div class="modal-card" onclick={e => e.stopPropagation()}>
+      <div class="settings-header">
+        <h2>恢复备份</h2>
+        <button class="btn-icon-sm" onclick={() => { showBakRestore = false; bakPassword = ''; }} title="关闭">
+          <Icon name="close" size={14} />
+        </button>
+      </div>
+      <div class="settings-body">
+        {#if bakExists}
+        <section class="settings-section">
+          <p class="settings-hint">检测到自动快照（vault.enc.bak）。如果当前密码库损坏，可从该快照恢复。恢复前需验证主密码。</p>
+          <label class="field">
+            <span>主密码</span>
+            <input type="password" bind:value={bakPassword}
+              placeholder="输入主密码以验证身份"
+              disabled={bakRestoring}
+              onkeydown={e => { if (e.key === 'Enter') doRestoreFromBak(); }} />
+          </label>
+          {#if bakRestoreError}<p class="error">{bakRestoreError}</p>{/if}
+          <div class="section-actions">
+            <button class="btn-sm-secondary" onclick={doRestoreFromBak}
+              disabled={bakRestoring || !bakPassword}>
+              {bakRestoring ? '验证并恢复中…' : '验证并恢复'}
+            </button>
+          </div>
+        </section>
+        {:else}
+        <section class="settings-section">
+          <p class="settings-hint">未检测到自动快照（vault.enc.bak）。</p>
+        </section>
+        {/if}
+      </div>
+      <div class="settings-footer">
+        <button class="btn-secondary" onclick={() => { showBakRestore = false; bakPassword = ''; }}>关闭</button>
+      </div>
+    </div>
+  </div>
 {/if}
 
 <style>

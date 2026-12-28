@@ -4,7 +4,8 @@ use crate::error::AppError;
 use crate::import_export::ImportResult;
 use tauri::State;
 
-use super::{lock_inner, with_session, with_session_ref, AppState};
+use super::{lock_inner, lock_session_with_event, with_session, with_session_ref, AppState};
+use crate::commands::lifecycle::{check_auth_gate, persist_auth_state, register_failed_auth};
 
 /// Maximum accepted import file size (10 MiB) for CSV imports.
 const MAX_IMPORT_SIZE: u64 = 10 * 1024 * 1024;
@@ -59,28 +60,47 @@ pub fn set_vault_location(
     new_dir: String,
     delete_old: bool,
     state: State<AppState>,
+    app: tauri::AppHandle,
 ) -> Result<(), AppError> {
-    // Directory migration must only happen while locked — a live session would
-    // keep writing to the old location while the file has already moved.
+    // Require an authenticated (unlocked) session — the user must have proved
+    // identity before redirecting where the vault lives (security gate).
+    // After migration the session is force-locked so the in-memory paths are
+    // discarded; the user will re-unlock against the new location (X2).
     {
         let inner = lock_inner(&state);
-        if inner.session.is_some() {
-            return Err(AppError::Invalid("请先锁定密码库再迁移目录".into()));
+        if inner.session.is_none() {
+            return Err(AppError::Invalid("请先解锁密码库再迁移目录".into()));
         }
     }
-    crate::vault::set_vault_dir(&new_dir, delete_old).map_err(AppError::Io)
+    crate::vault::set_vault_dir(&new_dir, delete_old).map_err(AppError::Io)?;
+    lock_session_with_event(
+        &state,
+        &app,
+        audit::LOCKED,
+        "目录迁移后自动锁定",
+        crate::events::VAULT_LOCKED,
+    );
+    Ok(())
 }
 
 #[tauri::command]
-pub fn reset_vault_location(state: State<AppState>) -> Result<(), AppError> {
-    // Same locked-state precondition as set_vault_location (X2).
+pub fn reset_vault_location(state: State<AppState>, app: tauri::AppHandle) -> Result<(), AppError> {
+    // Same authenticated-then-lock pattern as set_vault_location.
     {
         let inner = lock_inner(&state);
-        if inner.session.is_some() {
-            return Err(AppError::Invalid("请先锁定密码库再恢复默认目录".into()));
+        if inner.session.is_none() {
+            return Err(AppError::Invalid("请先解锁密码库再恢复默认目录".into()));
         }
     }
-    crate::vault::reset_vault_dir(false).map_err(AppError::Io)
+    crate::vault::reset_vault_dir(false).map_err(AppError::Io)?;
+    lock_session_with_event(
+        &state,
+        &app,
+        audit::LOCKED,
+        "目录恢复默认后自动锁定",
+        crate::events::VAULT_LOCKED,
+    );
+    Ok(())
 }
 
 /// Build a desktop-relative timestamped export path.
@@ -393,31 +413,66 @@ pub fn bak_exists() -> bool {
         .exists()
 }
 
-/// Replace vault.enc with vault.enc.bak (requires locked state).
-/// The .bak file is NOT deleted — it stays as a secondary copy.
-/// The audit event is deferred: vault is locked, so it is written as a pending
-/// flag and flushed as BAK_RESTORED on the next successful unlock (X14).
-#[tauri::command]
-pub fn restore_from_bak(state: State<AppState>) -> Result<(), AppError> {
+/// Replace vault.enc with vault.enc.bak after verifying the master password
+/// against the .bak file itself. Requires locked state (no live session).
+/// Password verification uses the shared auth throttle (same backoff as unlock).
+/// The .bak file is NOT overwritten — it stays as the recovery source.
+/// The audit event is deferred and flushed on the next successful unlock (X14).
+#[tauri::command(async)]
+pub async fn restore_from_bak(
+    master_password: String,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    // --- Auth gate (rate limiting / lockout) ---
     {
-        let inner = lock_inner(&state);
+        let mut inner = lock_inner(&state);
         if inner.session.is_some() {
             return Err(AppError::Invalid("请先锁定密码库再从备份恢复".into()));
         }
+        check_auth_gate(&mut inner)?;
     }
+
     let paths = crate::storage::VaultPaths::resolve_default();
-    let bak = paths.bak_path();
-    if !bak.exists() {
+    if !paths.bak_path().exists() {
         return Err(AppError::Invalid("备份文件不存在".into()));
     }
-    let blob = std::fs::read(&bak).map_err(|e| AppError::Io(format!("读取备份文件失败：{e}")))?;
-    if !validate_vault_blob(&blob) {
-        return Err(AppError::Invalid("备份文件不是有效的 Vaulto 密码库".into()));
+
+    // --- Verify password against .bak (Argon2: run off the mutex) ---
+    let verify_result = crate::vault::verify_bak_password(&master_password);
+
+    match verify_result {
+        Ok(()) => {
+            // Password correct — reset throttle, do the restore.
+            {
+                let mut inner = lock_inner(&state);
+                inner.failed_unlocks = 0;
+                inner.unlock_locked_until = None;
+                persist_auth_state(&inner);
+            }
+            let bak = paths.bak_path();
+            let blob =
+                std::fs::read(&bak).map_err(|e| AppError::Io(format!("读取备份文件失败：{e}")))?;
+            if !validate_vault_blob(&blob) {
+                return Err(AppError::Invalid("备份文件不是有效的 Vaulto 密码库".into()));
+            }
+            // Use write_blob_atomic_keep_bak so the .bak snapshot is never
+            // overwritten by the (possibly corrupt) current vault.enc.
+            paths
+                .write_blob_atomic_keep_bak(&blob)
+                .map_err(AppError::Io)?;
+            lock_inner(&state).pending_bak_restored = true;
+            Ok(())
+        }
+        Err(crate::vault::VaultError::WrongPassword) => {
+            let mut inner = lock_inner(&state);
+            Err(register_failed_auth(
+                &mut inner,
+                "主密码错误次数过多，已临时锁定",
+                "主密码不正确".into(),
+            ))
+        }
+        Err(e) => Err(AppError::from(e)),
     }
-    paths.write_blob_atomic(&blob).map_err(AppError::Io)?;
-    // Vault is locked — defer the audit event to the next successful unlock.
-    lock_inner(&state).pending_bak_restored = true;
-    Ok(())
 }
 
 #[cfg(test)]

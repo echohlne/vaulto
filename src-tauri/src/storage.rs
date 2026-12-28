@@ -262,4 +262,22 @@ impl VaultPaths {
         let _guard = vault_write_guard();
         self.write_blob_atomic_locked(blob)
     }
+
+    /// Replace the vault file WITHOUT rolling the current vault into `.bak`.
+    /// Used by bak-restore: the snapshot is the recovery source and the
+    /// current (possibly corrupt) vault must never clobber it. Still atomic
+    /// (tmp + fsync + rename) and serialised with `VAULT_WRITE_LOCK`.
+    pub fn write_blob_atomic_keep_bak(&self, blob: &[u8]) -> Result<(), String> {
+        let _guard = vault_write_guard();
+        let tmp = self
+            .vault
+            .with_extension(format!("enc.{}.tmp", std::process::id()));
+        {
+            let mut f = fs::File::create(&tmp).map_err(|e| format!("写入临时文件失败：{e}"))?;
+            f.write_all(blob)
+                .map_err(|e| format!("写入临时文件失败：{e}"))?;
+            f.sync_all().map_err(|e| format!("同步临时文件失败：{e}"))?;
+        }
+        fs::rename(&tmp, &self.vault).map_err(|e| format!("替换密码库文件失败：{e}"))
+    }
 }

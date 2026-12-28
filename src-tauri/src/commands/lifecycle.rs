@@ -19,9 +19,9 @@ fn fmt_wait(secs: u64) -> String {
     }
 }
 
-/// Auth throttle gate — shared by unlock and change_master_password.
+/// Auth throttle gate — shared by unlock, change_master_password, restore_from_bak.
 /// Checks cooldown + rate limit, then records the attempt timestamp.
-fn check_auth_gate(inner: &mut AppStateInner) -> Result<(), AppError> {
+pub(super) fn check_auth_gate(inner: &mut AppStateInner) -> Result<(), AppError> {
     if let Some(wait) = remaining_cooldown(inner) {
         return Err(AppError::Throttled(format!(
             "失败次数过多，已临时锁定，请约 {} 后再试",
@@ -38,7 +38,7 @@ fn check_auth_gate(inner: &mut AppStateInner) -> Result<(), AppError> {
 }
 
 /// Persist auth throttle state to disk so lockout survives restart (X4).
-fn persist_auth_state(inner: &AppStateInner) {
+pub(super) fn persist_auth_state(inner: &AppStateInner) {
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -58,9 +58,8 @@ fn persist_auth_state(inner: &AppStateInner) {
 }
 
 /// Handle a WrongPassword result: increment failure counter, apply backoff if
-/// needed. The two message parameters let unlock and change_password give
-/// context-specific copy while sharing the same counter logic.
-fn register_failed_auth(
+/// needed. Shared by unlock, change_master_password, restore_from_bak.
+pub(super) fn register_failed_auth(
     inner: &mut AppStateInner,
     throttle_msg: &str,
     wrong_pw_msg: String,
