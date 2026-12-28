@@ -2,7 +2,7 @@
 use crate::entry::audit;
 use crate::error::AppError;
 use crate::vault::VaultError;
-use tauri::State;
+use tauri::{Manager, State};
 
 use super::{
     lock_inner, remaining_cooldown, touch, unlock_backoff, AppState, AppStateInner,
@@ -134,12 +134,15 @@ pub async fn unlock(
             inner.unlock_locked_until = None;
             inner.last_active = std::time::Instant::now();
             inner.session = Some(session);
-            // Flush pending native-import audit event if set while vault was locked.
             if inner.pending_native_import {
                 inner.pending_native_import = false;
                 if let Some(ref mut s) = inner.session {
                     let _ = s.log_event(audit::NATIVE_IMPORTED, "导入加密备份（已替换密码库文件）");
                 }
+            }
+            drop(inner);
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.set_content_protected(true);
             }
             events::emit(&app, events::VAULT_UNLOCKED);
             Ok(())
@@ -163,15 +166,7 @@ pub fn unlock_cooldown(state: State<AppState>) -> u64 {
 
 #[tauri::command]
 pub fn lock(state: State<AppState>, app: tauri::AppHandle) -> Result<(), AppError> {
-    {
-        let mut inner = lock_inner(&state);
-        if let Some(ref mut session) = inner.session {
-            let _ = session.log_event(audit::LOCKED, "手动锁定");
-        }
-        inner.session = None;
-    }
-    super::clear_clipboard_guard(&state);
-    events::emit(&app, events::VAULT_LOCKED);
+    super::lock_session(&state, &app, "手动锁定");
     Ok(())
 }
 

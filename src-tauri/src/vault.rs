@@ -212,22 +212,9 @@ pub fn create(master_password: &str) -> Result<(), String> {
     create_at(&paths, master_password)
 }
 
-/// Load, returning a String error (kept for non-command callers / tests).
-#[allow(dead_code)]
-pub fn load(master_password: &str) -> Result<VaultSession, String> {
-    load_typed(master_password).map_err(|e| e.to_string())
-}
-
 /// Load, returning a typed VaultError (for the unlock command throttle logic).
 pub fn load_typed(master_password: &str) -> Result<VaultSession, VaultError> {
     load_at(&VaultPaths::resolve_default(), master_password)
-}
-
-#[allow(dead_code)]
-pub fn change_password(old: &str, new: &str) -> Result<(), String> {
-    change_password_at(&VaultPaths::resolve_default(), old, new)
-        .map(|_| ())
-        .map_err(|e| e.to_string())
 }
 
 /// Change password, returning the new header bytes for in-memory session update.
@@ -821,9 +808,9 @@ impl VaultSession {
         input: crate::entry::EntryInput,
     ) -> Result<crate::entry::EntryMeta, VaultError> {
         validate_entry_input(&input)?;
+        let totp = validate_totp_input(&input.totp_secret)?;
         let now = now_iso();
         let title = input.title.clone();
-        let totp = normalize_totp_or_keep(&input.totp_secret, "");
         let entry = Entry {
             id: uuid::Uuid::new_v4().to_string(),
             title: input.title,
@@ -862,7 +849,9 @@ impl VaultSession {
         if input.clear_totp {
             entry.totp_secret = String::new();
         } else if !input.totp_secret.is_empty() {
-            entry.totp_secret = normalize_totp_or_keep(&input.totp_secret, &entry.totp_secret);
+            // Validate at write path — reject invalid TOTP instead of silently
+            // persisting garbage (S3).
+            entry.totp_secret = validate_totp_input(&input.totp_secret)?;
         }
         entry.notes = input.notes;
         entry.tags = input.tags;
@@ -926,6 +915,24 @@ impl VaultSession {
         blob.extend_from_slice(&nonce);
         blob.extend_from_slice(&ct);
         self.paths.write_blob_atomic(&blob)
+    }
+}
+
+/// Normalize a TOTP value for the WRITE path: empty keeps existing semantics
+/// to the caller; invalid formats are rejected instead of silently persisted
+/// (S3). Returns the canonical value to store (normalized base32 secret).
+fn validate_totp_input(raw: &str) -> Result<String, VaultError> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(String::new());
+    }
+    match normalize_totp(raw) {
+        Some(normalized) => Ok(normalized),
+        // normalize_totp maps empty to Some("") — non-empty here, so None
+        // means the format is genuinely invalid.
+        None => Err(VaultError::Invalid(
+            "TOTP 密钥格式无效（需为 Base32 编码或 otpauth:// URI）".into(),
+        )),
     }
 }
 

@@ -1,7 +1,7 @@
 // commands/mod.rs — single-lock AppState and shared helpers.
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::error::AppError;
 use crate::vault::{VaultError, VaultSession};
@@ -145,6 +145,42 @@ pub fn clear_clipboard_guard(state: &AppState) {
         }
         secret.zeroize();
     });
+}
+
+/// Single locking implementation — audit (best-effort), clear clipboard,
+/// drop session, disable content protection, emit event.
+/// All three lock paths (command, auto-lock, tray) call this.
+pub fn lock_session_with_event(
+    state: &AppState,
+    app_handle: &tauri::AppHandle,
+    audit_action: &str,
+    detail: &str,
+    event: &str,
+) {
+    {
+        let mut inner = lock_inner(state);
+        if let Some(ref mut session) = inner.session {
+            // Best-effort: audit is a side-channel; persist failure non-fatal.
+            let _ = session.log_event(audit_action, detail);
+        }
+        inner.session = None;
+    }
+    clear_clipboard_guard(state);
+    if let Some(win) = app_handle.get_webview_window("main") {
+        let _ = win.set_content_protected(false);
+    }
+    crate::events::emit(app_handle, event);
+}
+
+/// Convenience wrapper for manual lock (command + tray).
+pub fn lock_session(state: &AppState, app_handle: &tauri::AppHandle, detail: &str) {
+    lock_session_with_event(
+        state,
+        app_handle,
+        crate::entry::audit::LOCKED,
+        detail,
+        crate::events::VAULT_LOCKED,
+    );
 }
 
 // ---------------------------------------------------------------------------

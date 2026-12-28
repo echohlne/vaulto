@@ -33,16 +33,14 @@ pub fn run() {
             // Background thread: inactivity auto-lock and unfocus auto-lock.
             // Runs every 15 seconds; reads config each tick so changes take
             // effect without a restart.
-            std::thread::spawn(move || {
-                loop {
+            std::thread::spawn(move || loop {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     std::thread::sleep(Duration::from_secs(15));
                     let state = handle.state::<AppState>();
 
-                    // Read current thresholds from config (defaults: 300s / 120s).
                     let cfg = crate::storage::VaultPaths::resolve_default().read_config();
                     let idle_threshold =
                         Duration::from_secs(cfg.idle_lock_secs.filter(|&s| s > 0).unwrap_or(300));
-                    // unfocus_lock_secs == 0 means disabled.
                     let unfocus_threshold = cfg
                         .unfocus_lock_secs
                         .map(|s| {
@@ -54,33 +52,33 @@ pub fn run() {
                         })
                         .unwrap_or(Some(Duration::from_secs(120)));
 
-                    // R9: check + clear in a single lock acquisition to
-                    // eliminate TOCTOU between the two operations.
-                    let had_session = {
-                        let mut inner = commands::lock_inner(&state);
-
-                        let idle = inner.last_active.elapsed() > idle_threshold;
-                        let unfocus = unfocus_threshold
-                            .and_then(|thresh| inner.unfocused_since.map(|t| t.elapsed() > thresh))
-                            .unwrap_or(false);
-
-                        if (idle || unfocus) && inner.session.is_some() {
-                            // Best-effort audit log; persist failure is
-                            // non-fatal for auto-lock.
-                            if let Some(ref mut session) = inner.session {
-                                let _ = session.log_event(entry::audit::AUTO_LOCKED, "自动锁定");
-                            }
-                            inner.session = None;
-                            true
-                        } else {
+                    let should_lock = {
+                        let inner = commands::lock_inner(&state);
+                        if inner.session.is_none() {
                             false
+                        } else {
+                            let idle = inner.last_active.elapsed() > idle_threshold;
+                            let unfocus = unfocus_threshold
+                                .and_then(|thresh| {
+                                    inner.unfocused_since.map(|t| t.elapsed() > thresh)
+                                })
+                                .unwrap_or(false);
+                            idle || unfocus
                         }
                     };
 
-                    if had_session {
-                        commands::clear_clipboard_guard(&state);
-                        events::emit(&handle, events::VAULT_AUTO_LOCKED);
+                    if should_lock {
+                        commands::lock_session_with_event(
+                            &state,
+                            &handle,
+                            entry::audit::AUTO_LOCKED,
+                            "自动锁定",
+                            events::VAULT_AUTO_LOCKED,
+                        );
                     }
+                }));
+                if result.is_err() {
+                    eprintln!("vaulto: auto-lock thread panicked, continuing");
                 }
             });
 
@@ -90,22 +88,27 @@ pub fn run() {
             {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || loop {
-                    std::thread::sleep(Duration::from_secs(600));
-                    if !vault::backup_due() {
-                        continue;
-                    }
-                    match vault::run_scheduled_backup() {
-                        Ok(name) if !name.is_empty() => {
-                            let state = handle.state::<AppState>();
-                            let _ = commands::lock_inner(&state).session.as_mut().map(|s| {
-                                let _ = s.log_event(
-                                    entry::audit::BACKUP_CREATED,
-                                    &format!("定时备份：{name}"),
-                                );
-                            });
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        std::thread::sleep(Duration::from_secs(600));
+                        if !vault::backup_due() {
+                            return;
                         }
-                        Ok(_) => {}
-                        Err(e) => eprintln!("scheduled backup failed: {e}"),
+                        match vault::run_scheduled_backup() {
+                            Ok(name) if !name.is_empty() => {
+                                let state = handle.state::<AppState>();
+                                let _ = commands::lock_inner(&state).session.as_mut().map(|s| {
+                                    let _ = s.log_event(
+                                        entry::audit::BACKUP_CREATED,
+                                        &format!("定时备份：{name}"),
+                                    );
+                                });
+                            }
+                            Ok(_) => {}
+                            Err(e) => eprintln!("scheduled backup failed: {e}"),
+                        }
+                    }));
+                    if result.is_err() {
+                        eprintln!("vaulto: backup thread panicked, continuing");
                     }
                 });
             }
@@ -124,7 +127,7 @@ pub fn run() {
                     MenuItem::with_id(&app_handle, "quit", "退出 Vaulto", true, None::<&str>)?;
                 let menu = Menu::with_items(&app_handle, &[&show, &lock, &quit])?;
 
-                let tray_handle = app.handle().clone();
+                let _tray_handle = app.handle().clone();
                 TrayIconBuilder::with_id("main")
                     .icon(app.default_window_icon().unwrap().clone())
                     .tooltip("Vaulto")
@@ -157,17 +160,11 @@ pub fn run() {
                         }
                         "lock" => {
                             let state = tray_app.state::<AppState>();
-                            {
-                                let mut inner = commands::lock_inner(&state);
-                                if let Some(ref mut session) = inner.session {
-                                    let _ = session.log_event(entry::audit::LOCKED, "从托盘锁定");
-                                }
-                                inner.session = None;
-                            }
-                            commands::clear_clipboard_guard(&state);
-                            events::emit(&tray_handle, events::VAULT_LOCKED);
+                            commands::lock_session(&state, tray_app, "从托盘锁定");
                         }
                         "quit" => {
+                            let state = tray_app.state::<AppState>();
+                            commands::lock_session(&state, tray_app, "退出时锁定");
                             tray_app.exit(0);
                         }
                         _ => {}

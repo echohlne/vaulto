@@ -32,9 +32,13 @@ fn write_export_file(
 }
 
 /// Shared config read-mutate-write helper.
+/// Uses try_read_config to abort if config exists but cannot be read/parsed —
+/// prevents silently clobbering vault_dir with defaults (Y5).
 fn with_config_mut(f: impl FnOnce(&mut crate::storage::VaultoConfig)) -> Result<(), AppError> {
     let paths = crate::storage::VaultPaths::resolve_default();
-    let mut cfg = paths.read_config();
+    let mut cfg = paths
+        .try_read_config()
+        .map_err(|_| AppError::Io("配置文件读取失败，操作已中止以防覆盖设置".into()))?;
     f(&mut cfg);
     paths.write_config(&cfg).map_err(AppError::Io)
 }
@@ -53,13 +57,28 @@ pub fn get_vault_location(_state: State<AppState>) -> (String, bool) {
 pub fn set_vault_location(
     new_dir: String,
     delete_old: bool,
-    _state: State<AppState>,
+    state: State<AppState>,
 ) -> Result<(), AppError> {
+    // Directory migration must only happen while locked — a live session would
+    // keep writing to the old location while the file has already moved.
+    {
+        let inner = lock_inner(&state);
+        if inner.session.is_some() {
+            return Err(AppError::Invalid("请先锁定密码库再迁移目录".into()));
+        }
+    }
     crate::vault::set_vault_dir(&new_dir, delete_old).map_err(AppError::Io)
 }
 
 #[tauri::command]
-pub fn reset_vault_location(_state: State<AppState>) -> Result<(), AppError> {
+pub fn reset_vault_location(state: State<AppState>) -> Result<(), AppError> {
+    // Same locked-state precondition as set_vault_location (X2).
+    {
+        let inner = lock_inner(&state);
+        if inner.session.is_some() {
+            return Err(AppError::Invalid("请先锁定密码库再恢复默认目录".into()));
+        }
+    }
     crate::vault::reset_vault_dir(false).map_err(AppError::Io)
 }
 
@@ -78,13 +97,15 @@ fn timestamped_export_path(stem: &str, ext: &str) -> String {
 }
 
 #[tauri::command]
-pub fn default_export_path(format: String) -> String {
-    let name = if format == "onepassword" {
-        "1password"
-    } else {
-        "bitwarden"
+pub fn default_export_path(format: String) -> Result<String, AppError> {
+    // Unknown formats are rejected here exactly like export_vault/import_vault
+    // (S4) — no silent fallback to bitwarden.
+    let name = match format.as_str() {
+        "bitwarden" => "bitwarden",
+        "onepassword" => "1password",
+        other => return Err(AppError::Invalid(format!("未知格式：{other}"))),
     };
-    timestamped_export_path(&format!("vaulto_{name}"), "csv")
+    Ok(timestamped_export_path(&format!("vaulto_{name}"), "csv"))
 }
 
 #[tauri::command]

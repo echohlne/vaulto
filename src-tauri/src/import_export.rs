@@ -187,6 +187,13 @@ pub fn parse_bitwarden(content: &str) -> Vec<Result<ImportRow, String>> {
             .map(|s| s.trim().to_string())
             .unwrap_or_default()
     };
+    // Credential fields must NOT be trimmed — leading/trailing spaces in
+    // passwords are significant (Y3).
+    let get_cred = |row: &[String], idx: Option<usize>| -> String {
+        idx.and_then(|i| row.get(i))
+            .map(|s| s.trim_end_matches('\r').to_string())
+            .unwrap_or_default()
+    };
     let mut results = Vec::new();
     for (n, row) in iter.enumerate() {
         if row.iter().all(|f| f.trim().is_empty()) {
@@ -206,7 +213,6 @@ pub fn parse_bitwarden(content: &str) -> Vec<Result<ImportRow, String>> {
             results.push(Err(format!("行 {}：标题为空，跳过", n + 2)));
             continue;
         }
-        // R8: normalize TOTP — parse otpauth:// URIs, canonicalize base32.
         let totp_raw = get(&row, idx_totp);
         let (totp_secret, totp_warn) = match normalize_totp(&totp_raw) {
             Some(s) => (s, None),
@@ -218,12 +224,10 @@ pub fn parse_bitwarden(content: &str) -> Vec<Result<ImportRow, String>> {
                 )),
             ),
         };
-        // N10: push one entry per row; totp_warning is surfaced without
-        // incrementing skipped (the row itself is successfully imported).
         results.push(Ok(ImportRow {
             title,
-            username: get(&row, idx_user),
-            password: get(&row, idx_pass),
+            username: get_cred(&row, idx_user),
+            password: get_cred(&row, idx_pass),
             url: get(&row, idx_uri),
             notes: get(&row, idx_notes),
             tags: vec![],
@@ -279,6 +283,12 @@ pub fn parse_onepassword(content: &str) -> Vec<Result<ImportRow, String>> {
             .map(|s| s.trim().to_string())
             .unwrap_or_default()
     };
+    // Credential fields must NOT be trimmed (Y3).
+    let get_cred = |row: &[String], idx: Option<usize>| -> String {
+        idx.and_then(|i| row.get(i))
+            .map(|s| s.trim_end_matches('\r').to_string())
+            .unwrap_or_default()
+    };
     let mut results = Vec::new();
     for (n, row) in iter.enumerate() {
         if row.iter().all(|f| f.trim().is_empty()) {
@@ -298,7 +308,6 @@ pub fn parse_onepassword(content: &str) -> Vec<Result<ImportRow, String>> {
                 .filter(|s| !s.is_empty() && seen.insert(s.clone()))
                 .collect()
         };
-        // R8: normalize TOTP — 1Password stores full otpauth:// URIs here.
         let totp_raw = get(&row, idx_otp);
         let (totp_secret, totp_warning) = if totp_raw.is_empty() {
             (String::new(), None)
@@ -314,11 +323,10 @@ pub fn parse_onepassword(content: &str) -> Vec<Result<ImportRow, String>> {
                 ),
             }
         };
-        // N10: single entry per row; totp_warning does not increment skipped.
         results.push(Ok(ImportRow {
             title,
-            username: get(&row, idx_user),
-            password: get(&row, idx_pass),
+            username: get_cred(&row, idx_user),
+            password: get_cred(&row, idx_pass),
             url: get(&row, idx_url),
             notes: get(&row, idx_notes),
             tags,
@@ -564,5 +572,30 @@ mod tests {
         assert_eq!(parse_bitwarden("").len(), 1);
         assert_eq!(parse_onepassword("").len(), 1);
         assert!(parse_bitwarden("")[0].is_err());
+    }
+
+    #[test]
+    fn password_spaces_preserved_on_import() {
+        // Y3: leading/trailing spaces in passwords must not be trimmed.
+        let csv = "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n,,login,Test,.,,0,,u,  spaced  ,\n";
+        let rows = parse_bitwarden(csv);
+        assert_eq!(rows[0].as_ref().unwrap().password, "  spaced  ");
+
+        let csv1p = "Title,Username,Password,URL,Notes,Tags,OTPAuth\nTest,u,  spaced  ,,,, \n";
+        let rows1p = parse_onepassword(csv1p);
+        assert_eq!(rows1p[0].as_ref().unwrap().password, "  spaced  ");
+    }
+
+    #[test]
+    fn password_spaces_roundtrip() {
+        // Export then import must preserve passwords with leading/trailing spaces.
+        let pw = "  abc123!  ";
+        let bw = export_bitwarden(&[entry("T", "u", pw)]);
+        let row = parse_bitwarden(&bw)[0].as_ref().unwrap().clone();
+        assert_eq!(row.password, pw, "bitwarden roundtrip failed");
+
+        let op = export_onepassword(&[entry("T", "u", pw)]);
+        let row1p = parse_onepassword(&op)[0].as_ref().unwrap().clone();
+        assert_eq!(row1p.password, pw, "1password roundtrip failed");
     }
 }

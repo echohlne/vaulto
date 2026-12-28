@@ -128,13 +128,6 @@ impl VaultPaths {
         Self::new(dir.join("vault.enc"), config)
     }
 
-    /// Vault path inside an explicit directory; config stays at the default.
-    #[allow(dead_code)]
-    pub fn for_dir(dir: &Path) -> Self {
-        let _ = fs::create_dir_all(dir);
-        Self::new(dir.join("vault.enc"), default_config_path())
-    }
-
     pub fn vault(&self) -> &Path {
         &self.vault
     }
@@ -145,6 +138,26 @@ impl VaultPaths {
 
     pub fn bak_path(&self) -> PathBuf {
         self.vault.with_extension("enc.bak")
+    }
+
+    /// Returns Ok(config) if the file is absent (returns defaults) or successfully parsed.
+    /// Returns Err(()) if the file EXISTS but could not be read or parsed —
+    /// callers MUST NOT proceed with a write that would clobber existing settings.
+    pub fn try_read_config(&self) -> Result<VaultoConfig, ()> {
+        let path = self.config();
+        if !path.exists() {
+            return Ok(VaultoConfig::default());
+        }
+        let text = fs::read_to_string(path).map_err(|e| {
+            eprintln!("vaulto: could not read config ({}): {e}", path.display());
+        })?;
+        serde_json::from_str(&text).map_err(|e| {
+            eprintln!("vaulto: config.json is corrupt ({e}), renaming to prevent overwrite");
+            let corrupt = path.with_extension("json.corrupt");
+            if let Err(re) = fs::rename(path, &corrupt) {
+                eprintln!("vaulto: could not rename corrupt config: {re}");
+            }
+        })
     }
 
     pub fn read_config(&self) -> VaultoConfig {
@@ -163,7 +176,9 @@ impl VaultPaths {
     /// then rename tmp over the vault path. A crash at any point leaves
     /// either the old blob or the new one on disk.
     pub fn write_blob_atomic(&self, blob: &[u8]) -> Result<(), String> {
-        let tmp = self.vault.with_extension("enc.tmp");
+        let tmp = self
+            .vault
+            .with_extension(format!("enc.{}.tmp", std::process::id()));
         let bak = self.bak_path();
         {
             let mut f = fs::File::create(&tmp).map_err(|e| format!("写入临时文件失败：{e}"))?;
