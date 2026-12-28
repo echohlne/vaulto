@@ -20,7 +20,11 @@ const ALLOWED_IDLE_LOCK_SECS: [u64; 5] = [0, 60, 300, 900, 1800];
 const ALLOWED_UNFOCUS_LOCK_SECS: [u64; 5] = [0, 30, 60, 120, 300];
 
 /// Shared helper: write `bytes` to `path`, respecting `overwrite`.
-fn write_export_file(path: &std::path::Path, bytes: &[u8], overwrite: bool) -> Result<(), AppError> {
+fn write_export_file(
+    path: &std::path::Path,
+    bytes: &[u8],
+    overwrite: bool,
+) -> Result<(), AppError> {
     if !overwrite && path.exists() {
         return Err(AppError::FileExists);
     }
@@ -75,7 +79,11 @@ fn timestamped_export_path(stem: &str, ext: &str) -> String {
 
 #[tauri::command]
 pub fn default_export_path(format: String) -> String {
-    let name = if format == "onepassword" { "1password" } else { "bitwarden" };
+    let name = if format == "onepassword" {
+        "1password"
+    } else {
+        "bitwarden"
+    };
     timestamped_export_path(&format!("vaulto_{name}"), "csv")
 }
 
@@ -116,16 +124,16 @@ pub async fn import_vault(
     path: String,
     state: State<'_, AppState>,
 ) -> Result<ImportResult, AppError> {
-    let meta = std::fs::metadata(&path)
-        .map_err(|e| AppError::Io(format!("读取文件信息失败：{e}")))?;
+    let meta =
+        std::fs::metadata(&path).map_err(|e| AppError::Io(format!("读取文件信息失败：{e}")))?;
     if meta.len() > MAX_IMPORT_SIZE {
         return Err(AppError::Invalid(format!(
             "文件过大（{} 字节），最大支持 10 MiB",
             meta.len()
         )));
     }
-    let content = std::fs::read_to_string(&path)
-        .map_err(|e| AppError::Io(format!("读取文件失败：{e}")))?;
+    let content =
+        std::fs::read_to_string(&path).map_err(|e| AppError::Io(format!("读取文件失败：{e}")))?;
     let rows = match format.as_str() {
         "bitwarden" => crate::import_export::parse_bitwarden(&content),
         "onepassword" => crate::import_export::parse_onepassword(&content),
@@ -184,12 +192,20 @@ pub async fn import_vault(
             &format!("从 {path} 导入 {imported} 条条目（{format}），跳过 {skipped} 条"),
         )
     })?;
-    Ok(ImportResult { imported, skipped, errors })
+    Ok(ImportResult {
+        imported,
+        skipped,
+        errors,
+    })
 }
 
 /// Export in Vaulto's native encrypted format: a plain copy of vault.enc.
 #[tauri::command]
-pub fn export_vault_native(path: String, overwrite: bool, state: State<AppState>) -> Result<(), AppError> {
+pub fn export_vault_native(
+    path: String,
+    overwrite: bool,
+    state: State<AppState>,
+) -> Result<(), AppError> {
     let src = crate::vault::vault_path();
     if !src.exists() {
         return Err(AppError::Invalid("密码库文件不存在".into()));
@@ -235,16 +251,15 @@ pub fn import_vault_native(path: String, state: State<AppState>) -> Result<(), A
             ));
         }
     }
-    let meta = std::fs::metadata(&path)
-        .map_err(|e| AppError::Io(format!("读取文件信息失败：{e}")))?;
+    let meta =
+        std::fs::metadata(&path).map_err(|e| AppError::Io(format!("读取文件信息失败：{e}")))?;
     if meta.len() > MAX_NATIVE_IMPORT_SIZE {
         return Err(AppError::Invalid(format!(
             "文件过大（{} 字节），最大支持 64 MiB",
             meta.len()
         )));
     }
-    let blob = std::fs::read(&path)
-        .map_err(|e| AppError::Io(format!("读取备份文件失败：{e}")))?;
+    let blob = std::fs::read(&path).map_err(|e| AppError::Io(format!("读取备份文件失败：{e}")))?;
     if !validate_vault_blob(&blob) {
         return Err(AppError::Invalid("文件不是有效的 Vaulto 备份".into()));
     }
@@ -305,7 +320,11 @@ pub fn set_auto_lock_options(idle_lock_secs: u64, unfocus_lock_secs: u64) -> Res
         ));
     }
     with_config_mut(|cfg| {
-        cfg.idle_lock_secs = if idle_lock_secs == 0 { None } else { Some(idle_lock_secs) };
+        cfg.idle_lock_secs = if idle_lock_secs == 0 {
+            None
+        } else {
+            Some(idle_lock_secs)
+        };
         cfg.unfocus_lock_secs = Some(unfocus_lock_secs);
     })
 }

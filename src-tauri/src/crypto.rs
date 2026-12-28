@@ -41,7 +41,11 @@ impl std::fmt::Display for DecryptError {
     }
 }
 
-fn derive_with_params(master_password: &str, salt: &[u8], kdf: &KdfParams) -> Result<[u8; KEY_LEN], String> {
+fn derive_with_params(
+    master_password: &str,
+    salt: &[u8],
+    kdf: &KdfParams,
+) -> Result<[u8; KEY_LEN], String> {
     let params = Params::new(kdf.m_kib, kdf.t, kdf.p, Some(KEY_LEN))
         .map_err(|e| format!("invalid kdf params: {e}"))?;
     let argon2 = Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
@@ -129,7 +133,10 @@ mod tests {
         let key_a = derive_key("password-a", &salt);
         let key_b = derive_key("password-b", &salt);
         let (nonce, ct) = encrypt(&key_a, b"secret");
-        assert!(matches!(decrypt(&key_b, &nonce, &ct), Err(DecryptError::AuthFailed)));
+        assert!(matches!(
+            decrypt(&key_b, &nonce, &ct),
+            Err(DecryptError::AuthFailed)
+        ));
     }
 
     #[test]
@@ -138,7 +145,10 @@ mod tests {
         let key = derive_key("password", &salt);
         let (nonce, mut ct) = encrypt(&key, b"secret");
         ct[0] ^= 0xFF; // flip a byte
-        assert!(matches!(decrypt(&key, &nonce, &ct), Err(DecryptError::AuthFailed)));
+        assert!(matches!(
+            decrypt(&key, &nonce, &ct),
+            Err(DecryptError::AuthFailed)
+        ));
     }
 
     #[test]
@@ -163,7 +173,11 @@ mod tests {
     fn invalid_kdf_params_error() {
         let salt = random_salt();
         // m_kib=0 is invalid for argon2
-        let bad = KdfParams { m_kib: 0, t: 1, p: 1 };
+        let bad = KdfParams {
+            m_kib: 0,
+            t: 1,
+            p: 1,
+        };
         assert!(derive_key_with_params("pw", &salt, &bad).is_err());
     }
 }

@@ -25,8 +25,8 @@ const V2_HEADER_LEN: usize =
     1 + 4 + 4 + 4 + crypto::SALT_LEN + crypto::NONCE_LEN + crypto::KEY_LEN + 16;
 
 /// Named offsets into the v2 header so the layout is defined in one place.
-const V2_OFF_KDF: usize = 1;          // m_kib(4) t(4) p(4)
-const V2_OFF_SALT: usize = 13;        // = 1 + 4 + 4 + 4
+const V2_OFF_KDF: usize = 1; // m_kib(4) t(4) p(4)
+const V2_OFF_SALT: usize = 13; // = 1 + 4 + 4 + 4
 const V2_OFF_WRAP_NONCE: usize = V2_OFF_SALT + crypto::SALT_LEN;
 const V2_OFF_WRAPPED_DEK: usize = V2_OFF_WRAP_NONCE + crypto::NONCE_LEN;
 
@@ -53,26 +53,40 @@ fn validate_entry_input(input: &crate::entry::EntryInput) -> Result<(), VaultErr
         return Err(VaultError::Invalid("标题不能为空".into()));
     }
     if input.title.chars().count() > MAX_TITLE_CHARS {
-        return Err(VaultError::Invalid(format!("标题不能超过 {MAX_TITLE_CHARS} 个字符")));
+        return Err(VaultError::Invalid(format!(
+            "标题不能超过 {MAX_TITLE_CHARS} 个字符"
+        )));
     }
     if !input.password.is_empty() && input.password.chars().count() > MAX_PASSWORD_CHARS {
-        return Err(VaultError::Invalid(format!("密码不能超过 {MAX_PASSWORD_CHARS} 个字符")));
+        return Err(VaultError::Invalid(format!(
+            "密码不能超过 {MAX_PASSWORD_CHARS} 个字符"
+        )));
     }
     if input.username.chars().count() > MAX_USERNAME_CHARS {
-        return Err(VaultError::Invalid(format!("用户名不能超过 {MAX_USERNAME_CHARS} 个字符")));
+        return Err(VaultError::Invalid(format!(
+            "用户名不能超过 {MAX_USERNAME_CHARS} 个字符"
+        )));
     }
     if input.url.chars().count() > MAX_URL_CHARS {
-        return Err(VaultError::Invalid(format!("网址不能超过 {MAX_URL_CHARS} 个字符")));
+        return Err(VaultError::Invalid(format!(
+            "网址不能超过 {MAX_URL_CHARS} 个字符"
+        )));
     }
     if input.notes.chars().count() > MAX_NOTES_CHARS {
-        return Err(VaultError::Invalid(format!("备注不能超过 {MAX_NOTES_CHARS} 个字符")));
+        return Err(VaultError::Invalid(format!(
+            "备注不能超过 {MAX_NOTES_CHARS} 个字符"
+        )));
     }
     if input.tags.len() > MAX_TAGS {
-        return Err(VaultError::Invalid(format!("标签数量不能超过 {MAX_TAGS} 个")));
+        return Err(VaultError::Invalid(format!(
+            "标签数量不能超过 {MAX_TAGS} 个"
+        )));
     }
     for tag in &input.tags {
         if tag.chars().count() > MAX_TAG_CHARS {
-            return Err(VaultError::Invalid(format!("标签「{tag}」不能超过 {MAX_TAG_CHARS} 个字符")));
+            return Err(VaultError::Invalid(format!(
+                "标签「{tag}」不能超过 {MAX_TAG_CHARS} 个字符"
+            )));
         }
     }
     Ok(())
@@ -246,8 +260,12 @@ fn last_backup_ts(paths: &VaultPaths) -> Option<u64> {
     for entry in fs::read_dir(dir).ok()? {
         let name = entry.ok()?.file_name();
         let name = name.to_string_lossy();
-        let Some(rest) = name.strip_prefix("vault-backup-") else { continue };
-        let Some(ts) = rest.strip_suffix(".enc") else { continue };
+        let Some(rest) = name.strip_prefix("vault-backup-") else {
+            continue;
+        };
+        let Some(ts) = rest.strip_suffix(".enc") else {
+            continue;
+        };
         if let Ok(t) = ts.parse::<u64>() {
             best = Some(best.map_or(t, |b: u64| b.max(t)));
         }
@@ -282,11 +300,7 @@ pub fn run_scheduled_backup_at(paths: &VaultPaths) -> Result<String, String> {
     let mut backups: Vec<std::fs::DirEntry> = fs::read_dir(&dir)
         .map_err(|e| e.to_string())?
         .filter_map(|e| e.ok())
-        .filter(|e| {
-            e.file_name()
-                .to_string_lossy()
-                .starts_with("vault-backup-")
-        })
+        .filter(|e| e.file_name().to_string_lossy().starts_with("vault-backup-"))
         .collect();
     backups.sort_by_key(|e| e.file_name());
     while backups.len() > MAX_SCHEDULED_BACKUPS {
@@ -302,11 +316,7 @@ pub fn backup_due() -> bool {
 }
 
 pub fn backup_due_at(paths: &VaultPaths) -> bool {
-    let Some(interval) = paths
-        .read_config()
-        .backup_every_secs
-        .filter(|s| *s > 0)
-    else {
+    let Some(interval) = paths.read_config().backup_every_secs.filter(|s| *s > 0) else {
         return false;
     };
     if !paths.vault().exists() {
@@ -458,8 +468,9 @@ fn decode_v2(master_password: &str, blob: &[u8]) -> Result<DecodedV2, VaultError
     // R4: validate KDF params before invoking Argon2 to prevent OOM/hang.
     validate_kdf_params(&kdf)?;
 
-    let salt: [u8; crypto::SALT_LEN] =
-        blob[V2_OFF_SALT..V2_OFF_SALT + crypto::SALT_LEN].try_into().unwrap();
+    let salt: [u8; crypto::SALT_LEN] = blob[V2_OFF_SALT..V2_OFF_SALT + crypto::SALT_LEN]
+        .try_into()
+        .unwrap();
     let wrap_nonce: [u8; crypto::NONCE_LEN] = blob
         [V2_OFF_WRAP_NONCE..V2_OFF_WRAP_NONCE + crypto::NONCE_LEN]
         .try_into()
@@ -473,15 +484,13 @@ fn decode_v2(master_password: &str, blob: &[u8]) -> Result<DecodedV2, VaultError
 
     let mut kek = crypto::derive_key_with_params(master_password, &salt, &kdf)
         .map_err(VaultError::Corrupted)?;
-    let dek_bytes = crypto::decrypt(&kek, &wrap_nonce, wrapped)
-        .map_err(VaultError::from)?;
+    let dek_bytes = crypto::decrypt(&kek, &wrap_nonce, wrapped).map_err(VaultError::from)?;
     kek.zeroize();
     let dek: [u8; crypto::KEY_LEN] = dek_bytes
         .try_into()
         .map_err(|_| VaultError::Corrupted("bad dek length".into()))?;
 
-    let mut plaintext = crypto::decrypt(&dek, &data_nonce, data_ct)
-        .map_err(VaultError::from)?;
+    let mut plaintext = crypto::decrypt(&dek, &data_nonce, data_ct).map_err(VaultError::from)?;
     let file: VaultFileV2 = serde_json::from_slice(&plaintext)
         .map_err(|e| VaultError::Parse(format!("v2 parse error: {e}")))?;
     plaintext.zeroize();
@@ -520,8 +529,9 @@ fn unwrap_dek_from_header(
     // R4: validate before Argon2.
     validate_kdf_params(&kdf)?;
 
-    let salt: [u8; crypto::SALT_LEN] =
-        header[V2_OFF_SALT..V2_OFF_SALT + crypto::SALT_LEN].try_into().unwrap();
+    let salt: [u8; crypto::SALT_LEN] = header[V2_OFF_SALT..V2_OFF_SALT + crypto::SALT_LEN]
+        .try_into()
+        .unwrap();
     let wrap_nonce: [u8; crypto::NONCE_LEN] = header
         [V2_OFF_WRAP_NONCE..V2_OFF_WRAP_NONCE + crypto::NONCE_LEN]
         .try_into()
@@ -529,8 +539,7 @@ fn unwrap_dek_from_header(
     let wrapped = &header[V2_OFF_WRAPPED_DEK..];
     let mut kek = crypto::derive_key_with_params(master_password, &salt, &kdf)
         .map_err(VaultError::Corrupted)?;
-    let dek_bytes = crypto::decrypt(&kek, &wrap_nonce, wrapped)
-        .map_err(VaultError::from)?;
+    let dek_bytes = crypto::decrypt(&kek, &wrap_nonce, wrapped).map_err(VaultError::from)?;
     kek.zeroize();
     dek_bytes
         .try_into()
@@ -563,9 +572,7 @@ fn create_at(paths: &VaultPaths, master_password: &str) -> Result<(), String> {
 }
 
 fn load_at(paths: &VaultPaths, master_password: &str) -> Result<VaultSession, VaultError> {
-    let blob = paths
-        .read_blob()
-        .map_err(VaultError::Io)?;
+    let blob = paths.read_blob().map_err(VaultError::Io)?;
     if blob.first() == Some(&CURRENT_VERSION) {
         let d = decode_v2(master_password, &blob)?;
         return Ok(VaultSession {
@@ -631,17 +638,14 @@ fn decode_any(
             .map_err(|_| VaultError::Corrupted("bad nonce".into()))?;
         let ciphertext = &blob[crypto::SALT_LEN + crypto::NONCE_LEN..];
         let key = crypto::derive_key(master_password, salt);
-        let plaintext = crypto::decrypt(&key, &nonce, ciphertext)
-            .map_err(VaultError::from)?;
+        let plaintext = crypto::decrypt(&key, &nonce, ciphertext).map_err(VaultError::from)?;
         return parse_legacy_plaintext(&plaintext);
     }
 
     Err(VaultError::Corrupted("file too short".into()))
 }
 
-fn parse_legacy_plaintext(
-    plaintext: &[u8],
-) -> Result<(Vec<Entry>, Vec<AuditEvent>), VaultError> {
+fn parse_legacy_plaintext(plaintext: &[u8]) -> Result<(Vec<Entry>, Vec<AuditEvent>), VaultError> {
     let trimmed: &[u8] = plaintext
         .iter()
         .position(|&b| !b.is_ascii_whitespace())
@@ -683,11 +687,7 @@ fn migrate_plaintext(
 /// Re-encrypt the vault under a new master password by re-wrapping the DEK.
 /// The data ciphertext is preserved byte-for-byte; only the header changes.
 /// Returns the new header bytes for the caller to swap into the in-memory session.
-fn change_password_at(
-    paths: &VaultPaths,
-    old: &str,
-    new: &str,
-) -> Result<Vec<u8>, VaultError> {
+fn change_password_at(paths: &VaultPaths, old: &str, new: &str) -> Result<Vec<u8>, VaultError> {
     let mut blob = paths.read_blob().map_err(VaultError::Io)?;
     if blob.first() != Some(&CURRENT_VERSION) {
         // Legacy file: load (validates old password, migrates to v2 on disk).
@@ -705,17 +705,15 @@ fn change_password_at(
 
     let salt = crypto::random_salt();
     let kdf = KdfParams::DEFAULT;
-    let mut new_kek = crypto::derive_key_with_params(new, &salt, &kdf)
-        .map_err(VaultError::Corrupted)?;
+    let mut new_kek =
+        crypto::derive_key_with_params(new, &salt, &kdf).map_err(VaultError::Corrupted)?;
     let mut new_header = build_header(&kdf, &salt, &new_kek, &dek);
     new_kek.zeroize();
 
     let mut new_blob = new_header.clone();
     new_header.zeroize();
     new_blob.extend_from_slice(&blob[V2_HEADER_LEN..]);
-    paths
-        .write_blob_atomic(&new_blob)
-        .map_err(VaultError::Io)?;
+    paths.write_blob_atomic(&new_blob).map_err(VaultError::Io)?;
     // Return the new header so the command layer can swap it into the session.
     Ok(new_blob[..V2_HEADER_LEN].to_vec())
 }
@@ -882,46 +880,6 @@ impl VaultSession {
             .ok_or(VaultError::NotFound)?;
         self.entries.retain(|e| e.id != id);
         self.log_event(audit::ENTRY_DELETED, &format!("删除条目：{title}"))?;
-        Ok(())
-    }
-
-    pub fn rename_tag(&mut self, old: &str, new: &str) -> Result<(), VaultError> {
-        if new.trim().is_empty() {
-            return Err(VaultError::Invalid("标签名不能为空".into()));
-        }
-        let mut touched = 0;
-        for entry in self.entries.iter_mut() {
-            if let Some(pos) = entry.tags.iter().position(|t| t == old) {
-                if !entry.tags.contains(&new.to_string()) {
-                    entry.tags[pos] = new.to_string();
-                } else {
-                    entry.tags.remove(pos);
-                }
-                touched += 1;
-                entry.updated_at = now_iso();
-            }
-        }
-        if touched == 0 {
-            return Err(VaultError::NotFound);
-        }
-        self.log_event(audit::TAG_RENAMED, &format!("重命名标签：{old} → {new}"))?;
-        Ok(())
-    }
-
-    pub fn delete_tag(&mut self, tag: &str) -> Result<(), VaultError> {
-        let mut touched = 0;
-        for entry in self.entries.iter_mut() {
-            let before = entry.tags.len();
-            entry.tags.retain(|t| t != tag);
-            if entry.tags.len() != before {
-                touched += 1;
-                entry.updated_at = now_iso();
-            }
-        }
-        if touched == 0 {
-            return Err(VaultError::NotFound);
-        }
-        self.log_event(audit::TAG_DELETED, &format!("删除标签：{tag}"))?;
         Ok(())
     }
 
@@ -1391,10 +1349,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(
-            load_at(&paths, "pw").unwrap().entries[0].totp_secret,
-            ""
-        );
+        assert_eq!(load_at(&paths, "pw").unwrap().entries[0].totp_secret, "");
     }
 
     #[test]
@@ -1456,7 +1411,8 @@ mod tests {
         let mut s = load_at(&paths, "pw").unwrap();
         s.add(EntryInput {
             kind: Default::default(),
-            totp_secret: "otpauth://totp/Acme:alice@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Acme".into(),
+            totp_secret:
+                "otpauth://totp/Acme:alice@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Acme".into(),
             clear_totp: false,
             title: "TOTP URI".into(),
             username: "u".into(),
@@ -1477,17 +1433,19 @@ mod tests {
         create_at(&paths, "pw").unwrap();
         let mut s = load_at(&paths, "pw").unwrap();
         let long_title = "x".repeat(201);
-        assert!(s.add_silent(EntryInput {
-            kind: Default::default(),
-            totp_secret: String::new(),
-            clear_totp: false,
-            title: long_title,
-            username: "u".into(),
-            password: "p".into(),
-            url: "".into(),
-            notes: "".into(),
-            tags: vec![],
-        }).is_err());
+        assert!(s
+            .add_silent(EntryInput {
+                kind: Default::default(),
+                totp_secret: String::new(),
+                clear_totp: false,
+                title: long_title,
+                username: "u".into(),
+                password: "p".into(),
+                url: "".into(),
+                notes: "".into(),
+                tags: vec![],
+            })
+            .is_err());
     }
 
     #[test]
@@ -1536,8 +1494,7 @@ mod tests {
     #[test]
     fn add_returns_err_when_vault_dir_removed() {
         // Create vault in a temp dir, then remove the dir to force IO failures.
-        let dir = std::env::temp_dir()
-            .join(format!("vaulto-fail-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("vaulto-fail-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         let paths = VaultPaths::new(dir.join("vault.enc"), dir.join("config.json"));
         create_at(&paths, "pw").unwrap();
@@ -1552,8 +1509,7 @@ mod tests {
 
     #[test]
     fn log_event_propagates_persist_error_when_dir_removed() {
-        let dir = std::env::temp_dir()
-            .join(format!("vaulto-fail2-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("vaulto-fail2-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         let paths = VaultPaths::new(dir.join("vault.enc"), dir.join("config.json"));
         create_at(&paths, "pw").unwrap();
@@ -1577,7 +1533,11 @@ mod tests {
         let rev_before = s.revision();
         s.log_event_deferred(crate::entry::audit::PASSWORD_COPIED, "复制密码：X");
         // Revision only increments on persist; deferred = no persist yet.
-        assert_eq!(s.revision(), rev_before, "deferred must not trigger persist");
+        assert_eq!(
+            s.revision(),
+            rev_before,
+            "deferred must not trigger persist"
+        );
         assert!(s.pending_audit_flush, "pending flag must be set");
         // flush_audit persists and increments revision.
         s.flush_audit().unwrap();
@@ -1617,7 +1577,10 @@ mod tests {
 
     #[test]
     fn normalize_totp_bare_base32() {
-        assert_eq!(normalize_totp("jbswy3dpehpk3pxp"), Some("JBSWY3DPEHPK3PXP".into()));
+        assert_eq!(
+            normalize_totp("jbswy3dpehpk3pxp"),
+            Some("JBSWY3DPEHPK3PXP".into())
+        );
     }
 
     #[test]

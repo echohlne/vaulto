@@ -39,7 +39,11 @@ impl std::fmt::Debug for ImportRow {
             .field("tags", &self.tags)
             .field(
                 "totp_secret",
-                &if self.totp_secret.is_empty() { "[none]" } else { "[redacted]" },
+                &if self.totp_secret.is_empty() {
+                    "[none]"
+                } else {
+                    "[redacted]"
+                },
             )
             .finish()
     }
@@ -64,7 +68,11 @@ fn csv_field(s: &str) -> String {
     } else {
         s.to_string()
     };
-    if guarded.contains(',') || guarded.contains('"') || guarded.contains('\n') || guarded.contains('\r') {
+    if guarded.contains(',')
+        || guarded.contains('"')
+        || guarded.contains('\n')
+        || guarded.contains('\r')
+    {
         format!("\"{}\"", guarded.replace('"', "\"\""))
     } else {
         guarded
@@ -202,10 +210,13 @@ pub fn parse_bitwarden(content: &str) -> Vec<Result<ImportRow, String>> {
         let totp_raw = get(&row, idx_totp);
         let (totp_secret, totp_warn) = match normalize_totp(&totp_raw) {
             Some(s) => (s, None),
-            None => (String::new(), Some(format!(
-                "行 {}：TOTP 密钥无法识别（既非 otpauth URI 也非 Base32），已忽略该密钥",
-                n + 2
-            ))),
+            None => (
+                String::new(),
+                Some(format!(
+                    "行 {}：TOTP 密钥无法识别（既非 otpauth URI 也非 Base32），已忽略该密钥",
+                    n + 2
+                )),
+            ),
         };
         // N10: push one entry per row; totp_warning is surfaced without
         // incrementing skipped (the row itself is successfully imported).
@@ -479,7 +490,10 @@ mod tests {
         assert_eq!(rows.len(), 1, "one row in → one result out");
         let row = rows[0].as_ref().unwrap();
         assert_eq!(row.totp_secret, "");
-        assert!(row.totp_warning.is_some(), "warning must be attached to the row");
+        assert!(
+            row.totp_warning.is_some(),
+            "warning must be attached to the row"
+        );
     }
 
     #[test]

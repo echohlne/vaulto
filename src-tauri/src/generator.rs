@@ -37,12 +37,17 @@ pub fn generate(opts: &GenerateOptions) -> Result<String, String> {
         return Err("密码长度必须在 12 到 128 之间".into());
     }
 
-    let classes: Vec<&str> = [opts.use_upper, opts.use_lower, opts.use_digit, opts.use_symbol]
-        .iter()
-        .zip([UPPER, LOWER, DIGIT, SYMBOL])
-        .filter(|(enabled, _)| **enabled)
-        .map(|(_, cs)| cs)
-        .collect();
+    let classes: Vec<&str> = [
+        opts.use_upper,
+        opts.use_lower,
+        opts.use_digit,
+        opts.use_symbol,
+    ]
+    .iter()
+    .zip([UPPER, LOWER, DIGIT, SYMBOL])
+    .filter(|(enabled, _)| **enabled)
+    .map(|(_, cs)| cs)
+    .collect();
 
     let chars: Vec<char> = charset.chars().collect();
     let mut rng = rand::thread_rng();
@@ -145,7 +150,10 @@ mod tests {
             let has_upper = pw.chars().any(|c| c.is_ascii_uppercase());
             let has_digit = pw.chars().any(|c| c.is_ascii_digit());
             let has_symbol = pw.chars().any(|c| !c.is_ascii_alphanumeric());
-            assert!(has_upper && has_digit && has_symbol, "class missing in {pw}");
+            assert!(
+                has_upper && has_digit && has_symbol,
+                "class missing in {pw}"
+            );
         }
     }
 }

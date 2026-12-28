@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, type EntryMeta, formatTs } from './api';
   import Icon from './Icon.svelte';
+  import Confirm from './Confirm.svelte';
 
   let {
     entry,
@@ -13,6 +14,8 @@
     onDelete: () => void;
     onClose: () => void;
   } = $props();
+
+  let confirmDelete = $state(false);
 
   type CopyKey = 'password' | 'username' | 'totp';
   let copyState = $state<Record<CopyKey, 'idle' | 'copying' | 'copied' | 'error'>>({
@@ -46,10 +49,8 @@
     }
   }
 
-  async function confirmDelete() {
-    if (confirm(`将永久删除条目「${entry.title}」且不可恢复。确认删除？`)) {
-      onDelete();
-    }
+  async function requestDelete() {
+    confirmDelete = true;
   }
 
   // ---- Reveal password -----------------------------------------------
@@ -104,7 +105,7 @@
         <Icon name="edit" size={14} />
         <span>编辑</span>
       </button>
-      <button class="btn-action btn-danger" onclick={confirmDelete} title="删除">
+      <button class="btn-action btn-danger" onclick={requestDelete} title="删除">
         <Icon name="trash" size={14} />
         <span>删除</span>
       </button>
@@ -226,6 +227,17 @@
   </p>
 </article>
 
+{#if confirmDelete}
+  <Confirm
+    message={`将永久删除条目「${entry.title}」且不可恢复。`}
+    confirmLabel="删除"
+    cancelLabel="取消"
+    danger={true}
+    onConfirm={() => { confirmDelete = false; onDelete(); }}
+    onCancel={() => { confirmDelete = false; }}
+  />
+{/if}
+
 <style>
   .detail {
     flex: 1; padding: 24px 28px;
@@ -265,15 +277,16 @@
 
   .btn-action {
     display: flex; align-items: center; gap: 5px;
-    background: none; border: 1px solid var(--line-strong);
-    height: 30px; padding: 0 10px; border-radius: var(--radius-s);
+    background: var(--panel-soft); border: 1px solid var(--line-strong);
+    height: 30px; padding: 0 12px; border-radius: var(--radius-s);
     cursor: pointer; font-size: 12px; font-family: inherit; color: var(--ink-2);
+    font-weight: 500;
     transition: all .15s ease;
   }
-  .btn-action:hover { background: var(--bg); }
+  .btn-action:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
   .btn-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .btn-action.btn-danger { color: var(--danger); border-color: #fca5a5; }
-  .btn-action.btn-danger:hover { background: var(--danger-soft); }
+  .btn-action.btn-danger { color: var(--danger); border-color: #fca5a5; background: var(--danger-soft); }
+  .btn-action.btn-danger:hover { background: #fecaca; border-color: var(--danger); color: #991b1b; }
 
   .btn-icon {
     background: none; border: none; cursor: pointer;
@@ -338,12 +351,12 @@
 
   .btn-outline {
     display: flex; align-items: center; gap: 5px;
-    background: none; border: 1px solid var(--line-strong); color: var(--ink-2);
-    height: 28px; padding: 0 10px; border-radius: var(--radius-s);
+    background: var(--panel-soft); border: 1px solid var(--line-strong); color: var(--ink-2);
+    height: 28px; padding: 0 11px; border-radius: var(--radius-s);
     cursor: pointer; font-size: 12px; font-family: inherit; white-space: nowrap;
     transition: all .15s ease;
   }
-  .btn-outline:hover { background: var(--bg); border-color: var(--accent); color: var(--accent); }
+  .btn-outline:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
   .btn-outline:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .btn-outline:disabled { cursor: not-allowed; opacity: .45; }
   .btn-outline.copied { background: var(--success-soft); border-color: var(--success); color: var(--success); }
@@ -353,11 +366,11 @@
 
   .copy-btn {
     display: flex; align-items: center; gap: 4px;
-    background: none; border: 1px solid var(--line-strong); color: var(--ink-3);
-    height: 24px; padding: 0 8px; border-radius: var(--radius-s);
+    background: var(--panel-soft); border: 1px solid var(--line-strong); color: var(--ink-3);
+    height: 24px; padding: 0 9px; border-radius: var(--radius-s);
     cursor: pointer; font-size: 11px; font-family: inherit; transition: all .15s ease;
   }
-  .copy-btn:hover { background: var(--bg); color: var(--accent); border-color: var(--accent); }
+  .copy-btn:hover { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent); }
   .copy-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .copy-btn:disabled { cursor: not-allowed; opacity: .45; }
   .copy-btn.copied { background: var(--success-soft); border-color: var(--success); color: var(--success); }

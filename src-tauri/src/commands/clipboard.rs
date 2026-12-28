@@ -79,7 +79,11 @@ pub fn copy_username(entry_id: String, state: State<AppState>) -> Result<(), App
         Ok((s.username_of(&entry_id)?, s.title_of(&entry_id)?))
     })?;
     set_guarded_clipboard(username, &state)?;
-    log_copy_event(&state, audit::USERNAME_COPIED, format!("复制用户名：{title}"));
+    log_copy_event(
+        &state,
+        audit::USERNAME_COPIED,
+        format!("复制用户名：{title}"),
+    );
     Ok(())
 }
 
@@ -105,6 +109,10 @@ pub fn copy_totp_secret(entry_id: String, state: State<AppState>) -> Result<(), 
         return Err(AppError::Invalid("该条目没有 TOTP 密钥".into()));
     }
     set_guarded_clipboard(secret, &state)?;
-    log_copy_event(&state, audit::TOTP_COPIED, format!("复制 TOTP 密钥：{title}"));
+    log_copy_event(
+        &state,
+        audit::TOTP_COPIED,
+        format!("复制 TOTP 密钥：{title}"),
+    );
     Ok(())
 }

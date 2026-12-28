@@ -40,13 +40,19 @@ pub fn run() {
 
                     // Read current thresholds from config (defaults: 300s / 120s).
                     let cfg = crate::storage::VaultPaths::resolve_default().read_config();
-                    let idle_threshold = Duration::from_secs(
-                        cfg.idle_lock_secs.filter(|&s| s > 0).unwrap_or(300),
-                    );
+                    let idle_threshold =
+                        Duration::from_secs(cfg.idle_lock_secs.filter(|&s| s > 0).unwrap_or(300));
                     // unfocus_lock_secs == 0 means disabled.
-                    let unfocus_threshold = cfg.unfocus_lock_secs.map(|s| {
-                        if s == 0 { None } else { Some(Duration::from_secs(s)) }
-                    }).unwrap_or(Some(Duration::from_secs(120)));
+                    let unfocus_threshold = cfg
+                        .unfocus_lock_secs
+                        .map(|s| {
+                            if s == 0 {
+                                None
+                            } else {
+                                Some(Duration::from_secs(s))
+                            }
+                        })
+                        .unwrap_or(Some(Duration::from_secs(120)));
 
                     // R9: check + clear in a single lock acquisition to
                     // eliminate TOCTOU between the two operations.
@@ -55,19 +61,14 @@ pub fn run() {
 
                         let idle = inner.last_active.elapsed() > idle_threshold;
                         let unfocus = unfocus_threshold
-                            .and_then(|thresh| {
-                                inner.unfocused_since.map(|t| t.elapsed() > thresh)
-                            })
+                            .and_then(|thresh| inner.unfocused_since.map(|t| t.elapsed() > thresh))
                             .unwrap_or(false);
 
                         if (idle || unfocus) && inner.session.is_some() {
                             // Best-effort audit log; persist failure is
                             // non-fatal for auto-lock.
                             if let Some(ref mut session) = inner.session {
-                                let _ = session.log_event(
-                                    entry::audit::AUTO_LOCKED,
-                                    "自动锁定",
-                                );
+                                let _ = session.log_event(entry::audit::AUTO_LOCKED, "自动锁定");
                             }
                             inner.session = None;
                             true
@@ -96,15 +97,12 @@ pub fn run() {
                     match vault::run_scheduled_backup() {
                         Ok(name) if !name.is_empty() => {
                             let state = handle.state::<AppState>();
-                            let _ = commands::lock_inner(&state)
-                                .session
-                                .as_mut()
-                                .map(|s| {
-                                    let _ = s.log_event(
-                                        entry::audit::BACKUP_CREATED,
-                                        &format!("定时备份：{name}"),
-                                    );
-                                });
+                            let _ = commands::lock_inner(&state).session.as_mut().map(|s| {
+                                let _ = s.log_event(
+                                    entry::audit::BACKUP_CREATED,
+                                    &format!("定时备份：{name}"),
+                                );
+                            });
                         }
                         Ok(_) => {}
                         Err(e) => eprintln!("scheduled backup failed: {e}"),
@@ -118,9 +116,12 @@ pub fn run() {
                 use tauri::tray::TrayIconBuilder;
 
                 let app_handle = app.handle().clone();
-                let show = MenuItem::with_id(&app_handle, "show", "显示主窗口", true, None::<&str>)?;
-                let lock = MenuItem::with_id(&app_handle, "lock", "锁定密码库", true, None::<&str>)?;
-                let quit = MenuItem::with_id(&app_handle, "quit", "退出 Vaulto", true, None::<&str>)?;
+                let show =
+                    MenuItem::with_id(&app_handle, "show", "显示主窗口", true, None::<&str>)?;
+                let lock =
+                    MenuItem::with_id(&app_handle, "lock", "锁定密码库", true, None::<&str>)?;
+                let quit =
+                    MenuItem::with_id(&app_handle, "quit", "退出 Vaulto", true, None::<&str>)?;
                 let menu = Menu::with_items(&app_handle, &[&show, &lock, &quit])?;
 
                 let tray_handle = app.handle().clone();
@@ -147,34 +148,29 @@ pub fn run() {
                             }
                         }
                     })
-                    .on_menu_event(move |tray_app, event| {
-                        match event.id.as_ref() {
-                            "show" => {
-                                if let Some(win) = tray_app.get_webview_window("main") {
-                                    let _ = win.show();
-                                    let _ = win.set_focus();
-                                }
+                    .on_menu_event(move |tray_app, event| match event.id.as_ref() {
+                        "show" => {
+                            if let Some(win) = tray_app.get_webview_window("main") {
+                                let _ = win.show();
+                                let _ = win.set_focus();
                             }
-                            "lock" => {
-                                let state = tray_app.state::<AppState>();
-                                {
-                                    let mut inner = commands::lock_inner(&state);
-                                    if let Some(ref mut session) = inner.session {
-                                        let _ = session.log_event(
-                                            entry::audit::LOCKED,
-                                            "从托盘锁定",
-                                        );
-                                    }
-                                    inner.session = None;
-                                }
-                                commands::clear_clipboard_guard(&state);
-                                events::emit(&tray_handle, events::VAULT_LOCKED);
-                            }
-                            "quit" => {
-                                tray_app.exit(0);
-                            }
-                            _ => {}
                         }
+                        "lock" => {
+                            let state = tray_app.state::<AppState>();
+                            {
+                                let mut inner = commands::lock_inner(&state);
+                                if let Some(ref mut session) = inner.session {
+                                    let _ = session.log_event(entry::audit::LOCKED, "从托盘锁定");
+                                }
+                                inner.session = None;
+                            }
+                            commands::clear_clipboard_guard(&state);
+                            events::emit(&tray_handle, events::VAULT_LOCKED);
+                        }
+                        "quit" => {
+                            tray_app.exit(0);
+                        }
+                        _ => {}
                     })
                     .build(&app_handle)?;
             }
@@ -214,8 +210,6 @@ pub fn run() {
             commands::entries::add_entry,
             commands::entries::update_entry,
             commands::entries::delete_entry,
-            commands::entries::rename_tag,
-            commands::entries::delete_tag,
             commands::clipboard::generate_password,
             commands::clipboard::copy_password,
             commands::clipboard::copy_username,

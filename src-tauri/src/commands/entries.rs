@@ -1,4 +1,8 @@
-// commands/entries.rs — entry and tag commands.
+// commands/entries.rs — entry commands.
+// Tag management commands (rename_tag / delete_tag) were removed with the tag
+// management UI (AGENTS.md X5): no frontend entry point consumes them. The
+// vault-layer methods and audit constants stay — historical audit logs and
+// the label exhaustiveness test still reference them.
 use crate::entry::{EntryInput, EntryMeta};
 use crate::error::AppError;
 use tauri::State;
@@ -39,14 +43,4 @@ pub fn update_entry(
 #[tauri::command]
 pub fn delete_entry(entry_id: String, state: State<AppState>) -> Result<(), AppError> {
     with_session(&state, |s| s.delete(&entry_id))
-}
-
-#[tauri::command]
-pub fn rename_tag(old: String, new: String, state: State<AppState>) -> Result<(), AppError> {
-    with_session(&state, |s| s.rename_tag(&old, &new))
-}
-
-#[tauri::command]
-pub fn delete_tag(tag: String, state: State<AppState>) -> Result<(), AppError> {
-    with_session(&state, |s| s.delete_tag(&tag))
 }

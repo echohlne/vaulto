@@ -3,6 +3,7 @@
   import { api, type EntryInput, type EntryMeta, errMsg } from './api';
   import PasswordGenerator from './PasswordGenerator.svelte';
   import Icon from './Icon.svelte';
+  import Confirm from './Confirm.svelte';
 
   let {
     entry,
@@ -94,31 +95,29 @@
     }
   }
 
+  let confirmOverwritePw = $state(false);
+  let pendingInput = $state<EntryInput | null>(null);
+
   async function submit(e: SubmitEvent) {
     e.preventDefault();
     error = '';
-    if (!title.trim()) {
-      error = '标题不能为空';
-      return;
-    }
-    if (!entry && !pwTrimmed) {
-      error = '密码不能为空';
-      return;
-    }
-    if (entry && pwTrimmed.length > 0) {
-      if (!confirm('将立即覆盖该条目的原密码。确认修改密码？')) return;
-    }
+    if (!title.trim()) { error = '标题不能为空'; return; }
+    if (!entry && !pwTrimmed) { error = '密码不能为空'; return; }
     const input: EntryInput = {
-      title: title.trim(),
-      kind: entry?.kind ?? 'login',
-      username: username.trim(),
-      password: pwTrimmed,
-      url: url.trim(),
-      totp_secret: clearTotp ? '' : totpSecret.trim(),
-      clear_totp: clearTotp,
-      notes,
-      tags,
+      title: title.trim(), kind: entry?.kind ?? 'login',
+      username: username.trim(), password: pwTrimmed,
+      url: url.trim(), totp_secret: clearTotp ? '' : totpSecret.trim(),
+      clear_totp: clearTotp, notes, tags,
     };
+    if (entry && pwTrimmed.length > 0) {
+      pendingInput = input;
+      confirmOverwritePw = true;
+      return;
+    }
+    await doSave(input);
+  }
+
+  async function doSave(input: EntryInput) {
     saving = true;
     try {
       if (entry) {
@@ -251,6 +250,17 @@
       <button type="button" class="btn-ghost" disabled={saving} onclick={onCancel}>取消</button>
     </div>
   </form>
+
+  {#if confirmOverwritePw}
+    <Confirm
+      message="将立即覆盖该条目的原密码。"
+      confirmLabel="覆盖"
+      cancelLabel="取消"
+      danger={true}
+      onConfirm={() => { confirmOverwritePw = false; if (pendingInput) doSave(pendingInput); }}
+      onCancel={() => { confirmOverwritePw = false; pendingInput = null; }}
+    />
+  {/if}
 </article>
 
 <style>

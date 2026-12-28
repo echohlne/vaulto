@@ -10,6 +10,7 @@
   import AuditLogViewer from './lib/AuditLogViewer.svelte';
   import Logo from './lib/Logo.svelte';
   import Icon from './lib/Icon.svelte';
+  import Confirm from './lib/Confirm.svelte';
 
   type VaultStatus = 'Loading' | 'Uninitialized' | 'Locked' | 'Unlocked';
   type View = 'detail' | 'editor';
@@ -126,8 +127,6 @@
   }
 
   // ---- Shared IO-operation runner -------------------------------------------
-  // One state machine drives every import/export channel: validate → confirm →
-  // run → file_exists → confirm overwrite → retry → finally reset.
   interface IeOpConfig {
     op: 'export' | 'import' | 'native-export' | 'native-import';
     confirmMsg: string;
@@ -137,9 +136,14 @@
     onSuccess: () => void;
   }
 
-  async function runIeOp(cfg: IeOpConfig) {
+  let ieConfirmCfg = $state<IeOpConfig | null>(null);
+  let ieOverwriteConfirm = $state(false);
+  let ieOverwriteRun = $state<((overwrite: boolean) => Promise<void>) | null>(null);
+  let ieOverwriteDoneMsg = $state('');
+  let ieOverwriteOnSuccess = $state<(() => void) | null>(null);
+
+  async function runIeOpAfterConfirm(cfg: IeOpConfig) {
     ieError = ''; nativeSaved = ''; exportResult = null; importResult = null;
-    if (!confirm(cfg.confirmMsg)) return;
     ieSaving = true; ieOp = cfg.op;
     try {
       await cfg.run(false);
@@ -147,21 +151,20 @@
       cfg.onSuccess();
     } catch (e) {
       if (cfg.allowOverwriteRetry && errCode(e) === 'file_exists') {
-        if (confirm('目标文件已存在。确认覆盖？')) {
-          try {
-            await cfg.run(true);
-            if (cfg.doneMsg) nativeSaved = cfg.doneMsg;
-            cfg.onSuccess();
-          } catch (e2) {
-            ieError = errMsg(e2);
-          }
-        }
+        ieOverwriteRun = cfg.run;
+        ieOverwriteDoneMsg = cfg.doneMsg ?? '';
+        ieOverwriteOnSuccess = cfg.onSuccess;
+        ieOverwriteConfirm = true;
       } else {
         ieError = errMsg(e);
       }
     } finally {
       ieSaving = false; ieOp = '';
     }
+  }
+
+  function runIeOp(cfg: IeOpConfig) {
+    ieConfirmCfg = cfg;
   }
 
   async function doExport() {
@@ -934,6 +937,38 @@
 
 {#if showAuditLog}
   <AuditLogViewer onClose={() => (showAuditLog = false)} />
+{/if}
+
+{#if ieConfirmCfg}
+  <Confirm
+    message={ieConfirmCfg.confirmMsg}
+    confirmLabel="确认"
+    cancelLabel="取消"
+    onConfirm={() => { const cfg = ieConfirmCfg!; ieConfirmCfg = null; runIeOpAfterConfirm(cfg); }}
+    onCancel={() => { ieConfirmCfg = null; }}
+  />
+{/if}
+
+{#if ieOverwriteConfirm}
+  <Confirm
+    message="目标文件已存在，确认覆盖？"
+    confirmLabel="覆盖"
+    cancelLabel="取消"
+    danger={true}
+    onConfirm={async () => {
+      ieOverwriteConfirm = false;
+      if (ieOverwriteRun) {
+        ieSaving = true;
+        try {
+          await ieOverwriteRun(true);
+          if (ieOverwriteDoneMsg) nativeSaved = ieOverwriteDoneMsg;
+          ieOverwriteOnSuccess?.();
+        } catch (e2) { ieError = errMsg(e2); }
+        finally { ieSaving = false; ieOverwriteRun = null; ieOverwriteOnSuccess = null; }
+      }
+    }}
+    onCancel={() => { ieOverwriteConfirm = false; ieOverwriteRun = null; ieOverwriteOnSuccess = null; }}
+  />
 {/if}
 
 <style>

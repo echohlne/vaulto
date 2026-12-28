@@ -4,7 +4,10 @@ use crate::error::AppError;
 use crate::vault::VaultError;
 use tauri::State;
 
-use super::{lock_inner, remaining_cooldown, touch, unlock_backoff, AppState, AppStateInner, MAX_FAILED_UNLOCKS, AUTH_RATE_LIMIT};
+use super::{
+    lock_inner, remaining_cooldown, touch, unlock_backoff, AppState, AppStateInner,
+    AUTH_RATE_LIMIT, MAX_FAILED_UNLOCKS,
+};
 use crate::events;
 
 /// Humanize a cooldown in seconds for error copy ("5 分钟" / "90 秒").
@@ -45,13 +48,18 @@ fn register_failed_auth(
     inner.failed_unlocks += 1;
     if let Some(wait) = unlock_backoff(inner.failed_unlocks) {
         inner.unlock_locked_until = Some(std::time::Instant::now() + wait);
-        return AppError::Throttled(format!("{throttle_msg}，请约 {} 后再试", fmt_wait(wait.as_secs())));
+        return AppError::Throttled(format!(
+            "{throttle_msg}，请约 {} 后再试",
+            fmt_wait(wait.as_secs())
+        ));
     }
     let remaining = MAX_FAILED_UNLOCKS.saturating_sub(inner.failed_unlocks);
     if remaining == 0 {
         AppError::WrongPassword(wrong_pw_msg)
     } else {
-        AppError::WrongPassword(format!("{wrong_pw_msg}（还可尝试 {remaining} 次，连续错误将临时锁定）"))
+        AppError::WrongPassword(format!(
+            "{wrong_pw_msg}（还可尝试 {remaining} 次，连续错误将临时锁定）"
+        ))
     }
 }
 
@@ -65,8 +73,13 @@ fn validate_master_password(pw: &str) -> Result<(), AppError> {
     let has_upper = pw.chars().any(|c| c.is_ascii_uppercase());
     let has_lower = pw.chars().any(|c| c.is_ascii_lowercase());
     let has_digit = pw.chars().any(|c| c.is_ascii_digit());
-    let has_symbol = pw.chars().any(|c| !c.is_ascii_alphanumeric() && c.is_ascii());
-    let variety = [has_upper, has_lower, has_digit, has_symbol].iter().filter(|&&b| b).count();
+    let has_symbol = pw
+        .chars()
+        .any(|c| !c.is_ascii_alphanumeric() && c.is_ascii());
+    let variety = [has_upper, has_lower, has_digit, has_symbol]
+        .iter()
+        .filter(|&&b| b)
+        .count();
     if variety < 2 {
         return Err(AppError::Invalid(
             "主密码需包含大小写字母、数字、符号中至少 2 种".into(),
@@ -106,11 +119,10 @@ pub async fn unlock(
         check_auth_gate(&mut inner)?;
     }
     let mp = master_password.clone();
-    let session_result = tauri::async_runtime::spawn_blocking(move || {
-        crate::vault::load_typed(&mp)
-    })
-    .await
-    .map_err(|e| AppError::Other(format!("内部错误：{e}")))?;
+    let session_result =
+        tauri::async_runtime::spawn_blocking(move || crate::vault::load_typed(&mp))
+            .await
+            .map_err(|e| AppError::Other(format!("内部错误：{e}")))?;
 
     match session_result {
         Ok(mut session) => {

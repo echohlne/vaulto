@@ -171,7 +171,14 @@ impl std::fmt::Debug for Entry {
             .field("kind", &self.kind)
             .field("username", &self.username)
             .field("password", &"[redacted]")
-            .field("totp_secret", &if self.totp_secret.is_empty() { "[none]" } else { "[redacted]" })
+            .field(
+                "totp_secret",
+                &if self.totp_secret.is_empty() {
+                    "[none]"
+                } else {
+                    "[redacted]"
+                },
+            )
             .field("tags", &self.tags)
             .finish()
     }
@@ -252,7 +259,14 @@ impl std::fmt::Debug for EntryInput {
             .field("kind", &self.kind)
             .field("username", &self.username)
             .field("password", &"[redacted]")
-            .field("totp_secret", &if self.totp_secret.is_empty() { "[none]" } else { "[redacted]" })
+            .field(
+                "totp_secret",
+                &if self.totp_secret.is_empty() {
+                    "[none]"
+                } else {
+                    "[redacted]"
+                },
+            )
             .finish()
     }
 }
