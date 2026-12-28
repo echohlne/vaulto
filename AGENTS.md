@@ -120,25 +120,25 @@
 - 同类问题第二次出现时，先在本文件补规则，再修实现。
 - 评审结论、规则与已知未修问题**只落在本文件与 `ENGINEERING-RULES.md`**，不写入代理记忆；本项目默认不主动写记忆，除非用户明确要求（对应通用规则 43、44）。
 
-## 9. 已知未修问题（截至 `375f699`，评审时不要重复报告）
+## 9. 已知未修问题（截至 `b207d2d`，评审时不要重复报告）
 
 - **X1** 托盘锁定不刷新前端，解密数据留在屏幕上。
-- **X2** 解锁态目录迁移、原生备份导入会静默丢数据。
+- **X2 ✅ 已修** `c4a73af`：set_vault_location / reset_vault_location 要求 session=None；import_vault_native 验证 blob 再替换。
 - **X3** 改密在锁外读盘 / 写盘，会话消失时静默返回 `Ok`。
-- **X4** 限流与锁定状态只在内存，重启即清零。
-- **X5** 标签管理与分组视图已从 UI 删除，后端命令 / 常量 / 测试仍在。
+- **X4 ✅ 已修** `b207d2d`：AuthState sidecar JSON 持久化失败计数与锁定截止时间，重启后恢复。
+- **X5 ✅ 已修** `283bfb3`：rename_tag / delete_tag 命令及测试已删除。
 - **X6** README 安全模型与 CHANGELOG 失真（v1 布局、旧节流参数、1.0.0）。
-- **X7** 自动锁与备份线程无 panic 守护，且每 15 秒读一次配置。
-- **X8** 托盘退出不锁定、不 flush 延迟审计、不清剪贴板。
-- **X9** 锁定逻辑三份实现，已开始漂移。
-- **X10** 定时备份不随目录迁移；`last_backup_ts` 与 prune 的文件名规则不一致；备份线程持锁 persist。
-- **X11** 破坏性命令（迁移、导入 / 导出备份、立即备份）不要求解锁。
-- **X12** 上轮未修：复制仍立即整库落盘（N8）、导入按 `(title, username)` 去重（N9）、TOTP 写入端不校验（N11）、写盘失败后内存态已变更（N16）。
-- **X13** 审计映射缺 `backup_created`；label 唯一性测试漏掉新常量。
-- **X14** `storage.rs` 的 `expect` / `unwrap_or_default` / 自定义目录静默回退；`.bak` 无恢复入口；导入仅支持 UTF-8；导出非原子写。
-- **X15** 前端：拖拽 `startDragging()` 未 catch；`data-tauri-drag-region` 与手动拖拽并存；自动锁"默认"选项永远选不中；设置弹窗无 focus trap。
+- **X7 ✅ 已修** `c4a73af`：两个后台线程加 catch_unwind panic 守护。
+- **X8 ✅ 已修** `c4a73af`：托盘退出路径调用 lock_session_with_event 再 exit(0)。
+- **X9 ✅ 已修** `c4a73af`：lock_session_with_event() 单一实现，命令 / 自动锁 / 托盘三处全用它。
+- **X10 ✅ 已修（备份跟目录）** `b207d2d`：备份由 run_scheduled_backup_at(resolve_default()) 调用，resolve_default() 读 config.vault_dir，迁移后自动落到新目录；set_vault_dir_at 注释说明（备份线程持锁 persist 仍未修，属 S10 范围）。
+- **X11** 破坏性命令（立即备份）仍不要求解锁（迁移与原生导入已修见 X2）。
+- **X12** 上轮遗留：复制仍立即整库落盘（N8）、导入按 `(title, username)` 去重（N9）、写盘失败后内存态已变更（N16）；TOTP 写入端不校验 ✅ 已修 `c4a73af`（S3/validate_totp_input）。
+- **X13 ✅ 已修** `c4a73af`：BACKUP_CREATED、NATIVE_EXPORTED、NATIVE_IMPORTED 均已入 label 映射与唯一性测试。
+- **X14** `storage.rs` 自定义目录静默回退已部分改善；`.bak` 无恢复入口；导入仅支持 UTF-8；导出非原子写仍未修。
+- **X15 ✅ 已修（部分）** `2e4b124`：startDragging().catch()、data-tauri-drag-region 已删、focus trap 已加；自动锁"默认"选项语义问题（S6）仍未修。
 
-> 与第 10 节重叠的条目（X2、X8、X9、X10、X12、X13、X15）在第 10 节有具体行号与机制说明，评审时以第 10 节的处置建议为准。
+> 与第 10 节重叠的条目在第 10 节有具体行号与机制说明，评审时以第 10 节的处置建议为准。
 
 ## 10. 结构性待办：参数校验与代码复用（已核实，待专项重构）
 
@@ -150,20 +150,19 @@
 
 - **S1** 同一份长度校验被逐字复制三份：`vault.rs:760-765`（`add_silent`）、`800-805`（`add`）、`829-834`（`update`）。`add_silent` 的注释"same rules as add()"是这条不变量唯一的保证。→ 抽成 `validate_input()`，三处共用。
 - **S2** 字段覆盖只到两个：title / password 有上限；username、url、notes、tags 无长度限制，tags 无条数与单条长度限制；title 为空字符串不报错；URL 不校验格式。
-- **S3** TOTP 写入端永不失败：`vault.rs:963-973` 的 `normalize_totp_or_keep` 在无法规范化时原样保留输入，无效种子直接进入持久状态，到生成验证码时才失败且 UI 无提示（X12 / N11 的具体形态）。
-- **S4** 同一参数跨命令校验不一致：`commands/io.rs:72-75` 的 `default_export_path` 把未知格式静默当成 `bitwarden`，而 `export_vault`（`io.rs:90-94`）与 `import_vault`（`io.rs:124-128`）对未知格式报错。
-- **S5** 配置 setter 校验不对称：`set_backup_interval`（`io.rs:252-257`）有白名单 `ALLOWED_BACKUP_SECS`，`set_auto_lock_options`（`io.rs:280-285`）无任何校验，任意 `u64` 直接落盘。
-- **S6** 同一个 `0` 在两个字段里语义相反：`idle_lock_secs == 0` 写成 `None`（`io.rs:282`），到 `lib.rs:43-45` 回落默认 300（等于无法关闭）；`unfocus_lock_secs == 0` 保留 `Some(0)`，`lib.rs:47-49` 解释为禁用（X15 的根因）。
-- **S7** 主密码强度规则前后端各写一份：`commands/lifecycle.rs:61-76` 与 `src/lib/strength.ts:24-38`，注释互相声明 mirrors；计数口径不同（Rust `chars().count()` 计 Unicode 标量，TS `pw.length` 计 UTF-16 码元），含 emoji 的密码两边判定会不一致。
+- **S3 ✅ 已修** `c4a73af`：validate_totp_input() 写入端验证，无效种子报 Invalid 错误。
+- **S4 ✅ 已修** `c4a73af`：default_export_path 返回 Result，未知格式报错，与 export_vault / import_vault 口径一致。
+- **S5 ✅ 已修** `c4a73af`：set_auto_lock_options 加 ALLOWED_IDLE_LOCK_SECS / ALLOWED_UNFOCUS_LOCK_SECS 白名单校验。
+- **S6** 同一个 `0` 在两个字段里语义相反（X15 自动锁"默认"选项根因），仍未修。
+- **S7** 主密码强度规则前后端各一份，计数口径不同（Rust Unicode 标量 vs TS UTF-16），仍未修。
 
 ### 代码复用：helper 抽了，跨模块 / 跨线程 / 跨语言的那几类没抽
 
-- **S8** 锁定（状态变更）三份手写实现：`commands/lifecycle.rs:146-157`（命令）、`src-tauri/src/lib.rs:63-82`（自动锁线程）、`lib.rs:158-172`（托盘）。结构相同（记审计 → `session = None` → 清剪贴板 → 发事件），但"是否清剪贴板、是否发事件"没有单一保证（X9 的具体形态）。退出路径 `lib.rs:173-175` 直接 `exit(0)`，不锁定、不 flush 审计、不清剪贴板（X8）。
-- **S9** 审计契约三处清单不同步：`entry.rs:8-23` 定义 16 个动作常量、`label()`（`entry.rs:27-48`）覆盖 16 个，但唯一性测试 `entry.rs:56-72` 只列 15 个，缺 `BACKUP_CREATED`（X13 的具体形态）。→ 契约单一来源，测试要能自动发现缺项。
-- **S10** 配置读取散落且口径不一：`VaultPaths::resolve_default().read_config()` 在 `io.rs:28` / `247` / `272` 各写一遍，自动锁线程 `lib.rs:42` 每 15 秒再读一次；解析写法混用 `.filter(|&s| s > 0).unwrap_or(...)` 与 `.unwrap_or(...)`。
-- **S11** 破坏性命令缺状态检查：`set_vault_location`（`io.rs:44-50`）与 `reset_vault_location`（`io.rs:52-55`）的参数是 `_state`，未做锁定检查，解锁态迁移目录仍会静默丢数据（X2 的目录迁移路径）。
-- **S12** 备份审计失败被吞：`run_backup_now`（`io.rs:291`）用 `let _ = with_session(...)` 吞掉审计写入失败。
-- 备份文件名写入规则与 prune 规则两份、`last_backup_ts` 不同源：已记录为 X10，此处不重复。
+- **S8 ✅ 已修** `c4a73af`：lock_session_with_event() 单一实现（见 X9）。
+- **S9 ✅ 已修** `c4a73af`：BACKUP_CREATED 加入 label 映射与唯一性测试（见 X13）。
+- **S10** 配置读取散落，自动锁线程每 15 秒读盘，仍未修。
+- **S11 ✅ 已修** `c4a73af`：set_vault_location / reset_vault_location 检查 session.is_none()（见 X2）。
+- **S12** run_backup_now 吞掉审计写入失败（`let _ =`），仍未修。
 
 ### 处置建议
 
