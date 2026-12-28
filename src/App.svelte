@@ -1066,41 +1066,36 @@
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <div class="modal-overlay" onclick={() => { showBakRestore = false; bakPassword = ''; }}
     role="dialog" aria-modal="true" tabindex="-1">
-    <div class="modal-card" onclick={e => e.stopPropagation()}>
-      <div class="settings-header">
+    <div class="modal-card bak-restore-card" onclick={e => e.stopPropagation()}>
+      <div class="bak-restore-header">
         <h2>恢复备份</h2>
         <button class="btn-icon-sm" onclick={() => { showBakRestore = false; bakPassword = ''; }} title="关闭">
           <Icon name="close" size={14} />
         </button>
       </div>
-      <div class="settings-body">
-        {#if bakExists}
-        <section class="settings-section">
-          <p class="settings-hint">检测到自动快照（vault.enc.bak）。如果当前密码库损坏，可从该快照恢复。恢复前需验证主密码。</p>
-          <label class="field">
-            <span>主密码</span>
-            <input type="password" bind:value={bakPassword}
-              placeholder="输入主密码以验证身份"
-              disabled={bakRestoring}
-              onkeydown={e => { if (e.key === 'Enter') doRestoreFromBak(); }} />
-          </label>
-          {#if bakRestoreError}<p class="error">{bakRestoreError}</p>{/if}
-          <div class="section-actions">
-            <button class="btn-sm-secondary" onclick={doRestoreFromBak}
-              disabled={bakRestoring || !bakPassword}>
-              {bakRestoring ? '验证并恢复中…' : '验证并恢复'}
-            </button>
-          </div>
-        </section>
-        {:else}
-        <section class="settings-section">
-          <p class="settings-hint">未检测到自动快照（vault.enc.bak）。</p>
-        </section>
-        {/if}
-      </div>
-      <div class="settings-footer">
-        <button class="btn-secondary" onclick={() => { showBakRestore = false; bakPassword = ''; }}>关闭</button>
-      </div>
+      {#if bakExists}
+        <p class="bak-restore-hint">检测到自动快照（vault.enc.bak）。如当前密码库损坏，可从该快照恢复。需验证主密码才能执行。</p>
+        <label class="bak-restore-field">
+          <span>主密码</span>
+          <input type="password" class="bak-restore-input" bind:value={bakPassword}
+            placeholder="输入主密码以验证身份"
+            disabled={bakRestoring}
+            onkeydown={e => { if (e.key === 'Enter') doRestoreFromBak(); }} />
+        </label>
+        {#if bakRestoreError}<p class="bak-restore-error">{bakRestoreError}</p>{/if}
+        <div class="bak-restore-footer">
+          <button class="btn-secondary" onclick={() => { showBakRestore = false; bakPassword = ''; }}>取消</button>
+          <button class="btn-sm-secondary" onclick={doRestoreFromBak}
+            disabled={bakRestoring || !bakPassword}>
+            {bakRestoring ? '验证并恢复中…' : '验证并恢复'}
+          </button>
+        </div>
+      {:else}
+        <p class="bak-restore-hint">未检测到自动快照（vault.enc.bak）。</p>
+        <div class="bak-restore-footer">
+          <button class="btn-secondary" onclick={() => { showBakRestore = false; }}>关闭</button>
+        </div>
+      {/if}
     </div>
   </div>
 {/if}
@@ -1402,7 +1397,38 @@
   .ie-group-title {
     margin: 0; font-size: 12px; font-weight: 700; color: var(--ink-3);
   }
-  .ie-ok { margin: 0; font-size: 12px; color: var(--success); }
+  .bak-restore-card {
+    width: 400px; max-width: 94vw;
+    padding: 28px 32px 24px;
+    display: flex; flex-direction: column; gap: 16px;
+  }
+  .bak-restore-header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding-bottom: 16px; border-bottom: 1px solid var(--line);
+  }
+  .bak-restore-hint {
+    margin: 0; font-size: 13px; color: var(--ink-3); line-height: 1.65;
+  }
+  .bak-restore-field {
+    display: flex; flex-direction: column; gap: 6px;
+    font-size: 12px; font-weight: 600; color: var(--ink-2);
+  }
+  .bak-restore-input {
+    height: 36px; padding: 0 12px;
+    border: 1px solid var(--line-strong); border-radius: var(--radius-s);
+    font-size: 13px; outline: none; font-family: inherit;
+    background: var(--panel); color: var(--ink);
+    transition: border-color .15s ease, box-shadow .15s ease;
+  }
+  .bak-restore-input:focus {
+    border-color: var(--accent); box-shadow: 0 0 0 3px rgba(79,70,229,.18);
+  }
+  .bak-restore-input:disabled { opacity: .45; cursor: not-allowed; }
+  .bak-restore-error { margin: 0; font-size: 12px; color: var(--error); }
+  .bak-restore-footer {
+    display: flex; justify-content: flex-end; gap: 8px;
+    padding-top: 8px; border-top: 1px solid var(--line);
+  }
   .ie-errors {
     margin: 4px 0 0; padding-left: 18px; list-style: disc;
     font-size: 12px; color: var(--warn-ink); max-height: 96px; overflow-y: auto;
