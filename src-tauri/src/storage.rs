@@ -33,16 +33,24 @@ fn app_base() -> PathBuf {
         .expect("cannot resolve appdata dir")
 }
 
-fn default_config_path() -> PathBuf {
+/// Single source of truth for the default Vaulto data directory.
+/// Directory creation is best-effort: if it fails we continue with the path
+/// anyway rather than panicking — the caller will get an IO error if the dir
+/// is truly unreachable when it tries to use it.
+fn base_dir() -> PathBuf {
     let dir = app_base().join("Vaulto");
-    fs::create_dir_all(&dir).expect("create vault dir");
-    dir.join("config.json")
+    if let Err(e) = fs::create_dir_all(&dir) {
+        eprintln!("vaulto: could not create data dir {}: {e}", dir.display());
+    }
+    dir
+}
+
+fn default_config_path() -> PathBuf {
+    base_dir().join("config.json")
 }
 
 fn default_vault_dir() -> PathBuf {
-    let dir = app_base().join("Vaulto");
-    fs::create_dir_all(&dir).expect("create vault dir");
-    dir
+    base_dir()
 }
 
 /// The default vault.enc location (used by reset_vault_dir to move a custom
@@ -55,8 +63,26 @@ fn read_config_at(path: &Path) -> VaultoConfig {
     if !path.exists() {
         return VaultoConfig::default();
     }
-    let raw = fs::read_to_string(path).unwrap_or_default();
-    serde_json::from_str(&raw).unwrap_or_default()
+    let raw = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("vaulto: could not read config ({}): {e}", path.display());
+            return VaultoConfig::default();
+        }
+    };
+    match serde_json::from_str(&raw) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            eprintln!("vaulto: config.json is corrupt ({e}), renaming and using defaults");
+            // Best-effort: rename the corrupt file so the next write doesn't
+            // overwrite it, giving the user a chance to inspect/recover it.
+            let corrupt = path.with_extension("json.corrupt");
+            if let Err(re) = fs::rename(path, &corrupt) {
+                eprintln!("vaulto: could not rename corrupt config: {re}");
+            }
+            VaultoConfig::default()
+        }
+    }
 }
 
 fn write_config_at(path: &Path, cfg: &VaultoConfig) -> Result<(), String> {

@@ -24,6 +24,12 @@ const CURRENT_VERSION: u8 = 2;
 const V2_HEADER_LEN: usize =
     1 + 4 + 4 + 4 + crypto::SALT_LEN + crypto::NONCE_LEN + crypto::KEY_LEN + 16;
 
+/// Named offsets into the v2 header so the layout is defined in one place.
+const V2_OFF_KDF: usize = 1;          // m_kib(4) t(4) p(4)
+const V2_OFF_SALT: usize = 13;        // = 1 + 4 + 4 + 4
+const V2_OFF_WRAP_NONCE: usize = V2_OFF_SALT + crypto::SALT_LEN;
+const V2_OFF_WRAPPED_DEK: usize = V2_OFF_WRAP_NONCE + crypto::NONCE_LEN;
+
 /// Maximum number of audit events retained in the vault file.
 const MAX_AUDIT_EVENTS: usize = 500;
 
@@ -417,19 +423,20 @@ fn decode_v2(master_password: &str, blob: &[u8]) -> Result<DecodedV2, VaultError
     }
     let rd_u32 = |off: usize| u32::from_le_bytes(blob[off..off + 4].try_into().unwrap());
     let kdf = KdfParams {
-        m_kib: rd_u32(1),
-        t: rd_u32(5),
-        p: rd_u32(9),
+        m_kib: rd_u32(V2_OFF_KDF),
+        t: rd_u32(V2_OFF_KDF + 4),
+        p: rd_u32(V2_OFF_KDF + 8),
     };
     // R4: validate KDF params before invoking Argon2 to prevent OOM/hang.
     validate_kdf_params(&kdf)?;
 
-    let salt: [u8; crypto::SALT_LEN] = blob[13..13 + crypto::SALT_LEN].try_into().unwrap();
+    let salt: [u8; crypto::SALT_LEN] =
+        blob[V2_OFF_SALT..V2_OFF_SALT + crypto::SALT_LEN].try_into().unwrap();
     let wrap_nonce: [u8; crypto::NONCE_LEN] = blob
-        [13 + crypto::SALT_LEN..13 + crypto::SALT_LEN + crypto::NONCE_LEN]
+        [V2_OFF_WRAP_NONCE..V2_OFF_WRAP_NONCE + crypto::NONCE_LEN]
         .try_into()
         .unwrap();
-    let wrapped = &blob[13 + crypto::SALT_LEN + crypto::NONCE_LEN..V2_HEADER_LEN];
+    let wrapped = &blob[V2_OFF_WRAPPED_DEK..V2_HEADER_LEN];
     let data_nonce: [u8; crypto::NONCE_LEN] = blob
         [V2_HEADER_LEN..V2_HEADER_LEN + crypto::NONCE_LEN]
         .try_into()
@@ -478,19 +485,20 @@ fn unwrap_dek_from_header(
 ) -> Result<[u8; crypto::KEY_LEN], VaultError> {
     let rd_u32 = |off: usize| u32::from_le_bytes(header[off..off + 4].try_into().unwrap());
     let kdf = KdfParams {
-        m_kib: rd_u32(1),
-        t: rd_u32(5),
-        p: rd_u32(9),
+        m_kib: rd_u32(V2_OFF_KDF),
+        t: rd_u32(V2_OFF_KDF + 4),
+        p: rd_u32(V2_OFF_KDF + 8),
     };
     // R4: validate before Argon2.
     validate_kdf_params(&kdf)?;
 
-    let salt: [u8; crypto::SALT_LEN] = header[13..13 + crypto::SALT_LEN].try_into().unwrap();
+    let salt: [u8; crypto::SALT_LEN] =
+        header[V2_OFF_SALT..V2_OFF_SALT + crypto::SALT_LEN].try_into().unwrap();
     let wrap_nonce: [u8; crypto::NONCE_LEN] = header
-        [13 + crypto::SALT_LEN..13 + crypto::SALT_LEN + crypto::NONCE_LEN]
+        [V2_OFF_WRAP_NONCE..V2_OFF_WRAP_NONCE + crypto::NONCE_LEN]
         .try_into()
         .unwrap();
-    let wrapped = &header[13 + crypto::SALT_LEN + crypto::NONCE_LEN..];
+    let wrapped = &header[V2_OFF_WRAPPED_DEK..];
     let mut kek = crypto::derive_key_with_params(master_password, &salt, &kdf)
         .map_err(VaultError::Corrupted)?;
     let dek_bytes = crypto::decrypt(&kek, &wrap_nonce, wrapped)

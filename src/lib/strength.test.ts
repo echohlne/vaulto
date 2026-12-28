@@ -6,31 +6,53 @@ describe('checkPasswordStrength', () => {
     const r = checkPasswordStrength('a1!');
     expect(r.ok).toBe(false);
     expect(r.label).toBe('弱');
-    expect(r.hint).toContain('8');
+    expect(r.hint).toContain('12');
+    expect(r.width).toBe('33%');
   });
 
-  it('rejects long single-variety passwords', () => {
+  it('rejects single-variety passwords under 12 chars', () => {
     const r = checkPasswordStrength('abcdefgh');
     expect(r.ok).toBe(false);
     expect(r.label).toBe('弱');
   });
 
-  it('rates two-variety 8+ char passwords as medium', () => {
+  it('rejects two-variety passwords under 12 chars', () => {
     const r = checkPasswordStrength('abcdefgh1');
+    expect(r.ok).toBe(false);
+    expect(r.label).toBe('弱');
+  });
+
+  it('accepts two-variety 12+ char passwords as medium', () => {
+    const r = checkPasswordStrength('abcdefghijkl1');
     expect(r.ok).toBe(true);
     expect(r.label).toBe('中');
+    expect(r.width).toBe('66%');
   });
 
-  it('rates three-variety 12+ char passwords as strong', () => {
-    const r = checkPasswordStrength('Abcdefghijkl1');
+  it('rates three-variety 16+ char passwords as strong', () => {
+    const r = checkPasswordStrength('Abcdefghijklmno1');
     expect(r.ok).toBe(true);
     expect(r.label).toBe('强');
+    expect(r.width).toBe('100%');
   });
 
-  it('rates two-variety long passwords as medium even with symbols', () => {
-    // lowercase + symbol = 2 varieties — below the strong threshold.
+  it('rates two-variety long passwords as medium', () => {
+    // lowercase + ASCII symbol (space counts) = 2 varieties, 14 chars
     const r = checkPasswordStrength('correct horse!');
     expect(r.ok).toBe(true);
     expect(r.label).toBe('中');
+  });
+
+  it('non-ASCII chars (Chinese) do NOT count as symbol variety', () => {
+    // 12 chars but only one variety (lowercase + non-ASCII, non-ASCII excluded)
+    const r = checkPasswordStrength('abcdefghijk中');
+    expect(r.ok).toBe(false);
+    expect(r.label).toBe('弱');
+  });
+
+  it('ASCII space counts as symbol variety', () => {
+    // lowercase + space = 2 varieties, 12 chars
+    const r = checkPasswordStrength('abcdefghijk ');
+    expect(r.ok).toBe(true);
   });
 });

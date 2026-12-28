@@ -21,6 +21,7 @@
       username_copied: '复制用户名', totp_copied: '复制 TOTP 密钥',
       master_password_changed: '修改主密码', tag_renamed: '重命名标签',
       tag_deleted: '删除标签', exported: '导出条目', imported: '导入条目',
+      backup_created: '自动备份',
     };
     return map[code] ?? code;
   }
@@ -144,18 +145,10 @@
 </div>
 
 <style>
-  .modal-overlay {
-    position: fixed; inset: 0;
-    background: rgba(11, 18, 32, .5);
-    backdrop-filter: blur(3px);
-    display: flex; align-items: center; justify-content: center;
-    z-index: 100;
-  }
   .modal-card {
-    background: var(--panel); border-radius: var(--radius-l);
     padding: 24px 28px; width: 860px; max-width: 94vw;
     display: flex; flex-direction: column; gap: 16px;
-    box-shadow: var(--shadow-l); max-height: 88vh;
+    max-height: 88vh;
   }
   .log-header {
     display: flex; align-items: center; justify-content: space-between; flex-shrink: 0;

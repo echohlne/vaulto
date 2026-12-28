@@ -29,36 +29,20 @@
     copyTimers[key] = setTimeout(() => { copyState[key] = 'idle'; }, 2000);
   }
 
-  async function copyPassword() {
-    if (copyState.password !== 'idle') return;
-    copyState.password = 'copying';
-    try {
-      await api.copyPassword(entry.id);
-      setCopy('password', 'copied');
-    } catch {
-      setCopy('password', 'error');
-    }
-  }
+  const COPY_APIS: Record<CopyKey, (id: string) => Promise<void>> = {
+    password: id => api.copyPassword(id),
+    username: id => api.copyUsername(id),
+    totp: id => api.copyTotpSecret(id),
+  };
 
-  async function copyUsername() {
-    if (copyState.username !== 'idle') return;
-    copyState.username = 'copying';
+  async function copyField(key: CopyKey) {
+    if (copyState[key] !== 'idle') return;
+    copyState[key] = 'copying';
     try {
-      await api.copyUsername(entry.id);
-      setCopy('username', 'copied');
+      await COPY_APIS[key](entry.id);
+      setCopy(key, 'copied');
     } catch {
-      setCopy('username', 'error');
-    }
-  }
-
-  async function copyTotp() {
-    if (copyState.totp !== 'idle') return;
-    copyState.totp = 'copying';
-    try {
-      await api.copyTotpSecret(entry.id);
-      setCopy('totp', 'copied');
-    } catch {
-      setCopy('totp', 'error');
+      setCopy(key, 'error');
     }
   }
 
@@ -110,7 +94,11 @@
 
 <article class="detail">
   <header class="detail-header">
-    <h2 class="title">{entry.title || '(无标题)'}</h2>
+    <div class="entry-avatar" aria-hidden="true">{(entry.title || '?')[0].toUpperCase()}</div>
+    <div class="header-info">
+      <h2 class="title">{entry.title || '(无标题)'}</h2>
+      {#if entry.url}<span class="header-url" title={entry.url}>{entry.url}</span>{/if}
+    </div>
     <div class="header-actions">
       <button class="btn-action" onclick={onEdit} title="编辑">
         <Icon name="edit" size={14} />
@@ -126,7 +114,7 @@
     </div>
   </header>
 
-  <dl class="fields">
+  <div class="fields-card"><dl class="fields">
     <div class="field">
       <dt>用户名</dt>
       <dd>
@@ -135,7 +123,7 @@
           <button
             class={['copy-btn', copyState.username === 'copied' && 'copied', copyState.username === 'error' && 'errored'].filter(Boolean).join(' ')}
             disabled={copyState.username !== 'idle'}
-            onclick={copyUsername}
+            onclick={() => copyField('username')}
             title="复制用户名"
           >
             <Icon name="copy" size={12} />
@@ -170,7 +158,7 @@
           <button
             class={['btn-outline', 'btn-copy-pw', copyState.password === 'copied' && 'copied', copyState.password === 'error' && 'errored'].filter(Boolean).join(' ')}
             disabled={copyState.password !== 'idle'}
-            onclick={copyPassword}
+            onclick={() => copyField('password')}
           >
             <Icon name="copy" size={13} />
             {copyState.password === 'copying' ? '复制中…' : copyState.password === 'copied' ? '已复制' : copyState.password === 'error' ? '失败' : '复制密码'}
@@ -198,7 +186,7 @@
           <button
             class={['btn-outline', copyState.totp === 'copied' && 'copied', copyState.totp === 'error' && 'errored'].filter(Boolean).join(' ')}
             disabled={copyState.totp !== 'idle'}
-            onclick={copyTotp}
+            onclick={() => copyField('totp')}
             title="复制 TOTP 密钥（30 秒后自动清除剪贴板）"
           >
             <Icon name="copy" size={13} />
@@ -231,7 +219,7 @@
         </dd>
       </div>
     {/if}
-  </dl>
+  </dl></div>
 
   <p class="meta">
     创建 {formatTs(entry.created_at)} · 修改 {formatTs(entry.updated_at)}
@@ -240,33 +228,49 @@
 
 <style>
   .detail {
-    flex: 1; padding: 32px;
-    display: flex; flex-direction: column; gap: 24px;
-    overflow-y: auto;
+    flex: 1; padding: 24px 28px;
+    display: flex; flex-direction: column; gap: 16px;
+    overflow-y: auto; background: var(--bg);
     scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;
   }
   .detail::-webkit-scrollbar { width: 7px; }
   .detail::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 4px; }
 
+  /* Header card */
   .detail-header {
-    display: flex; align-items: flex-start; gap: 12px;
+    display: flex; align-items: center; gap: 14px; flex-shrink: 0;
+    background: var(--panel); border-radius: var(--radius);
+    border: 1px solid var(--line); box-shadow: var(--shadow-s);
+    padding: 18px 20px;
   }
+  .entry-avatar {
+    width: 44px; height: 44px; border-radius: 12px; flex-shrink: 0;
+    background: linear-gradient(135deg, var(--accent) 0%, #3730a3 100%);
+    color: #fff; font-size: 18px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 4px 12px rgba(79,70,229,.28);
+    user-select: none; text-transform: uppercase;
+  }
+  .header-info { flex: 1; min-width: 0; }
   .title {
-    margin: 0; font-size: 18px; font-weight: 700; flex: 1;
-    word-break: break-word; color: var(--ink);
-    line-height: 1.3;
+    margin: 0; font-size: 16px; font-weight: 700;
+    color: var(--ink); line-height: 1.3; word-break: break-word;
   }
-  .header-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; margin-top: 2px; }
+  .header-url {
+    display: block; margin-top: 3px;
+    font-size: 12px; color: var(--ink-4);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .header-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 
   .btn-action {
     display: flex; align-items: center; gap: 5px;
     background: none; border: 1px solid var(--line-strong);
     height: 30px; padding: 0 10px; border-radius: var(--radius-s);
-    cursor: pointer; font-size: 12px; font-family: inherit;
-    color: var(--ink-2);
+    cursor: pointer; font-size: 12px; font-family: inherit; color: var(--ink-2);
     transition: all .15s ease;
   }
-  .btn-action:hover { background: var(--bg); border-color: var(--line-strong); }
+  .btn-action:hover { background: var(--bg); }
   .btn-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .btn-action.btn-danger { color: var(--danger); border-color: #fca5a5; }
   .btn-action.btn-danger:hover { background: var(--danger-soft); }
@@ -274,14 +278,23 @@
   .btn-icon {
     background: none; border: none; cursor: pointer;
     color: var(--ink-4); padding: 6px; border-radius: var(--radius-s);
-    display: flex; align-items: center;
-    transition: all .15s ease;
+    display: flex; align-items: center; transition: all .15s ease;
   }
-  .btn-icon:hover { background: var(--bg); color: var(--ink-2); }
+  .btn-icon:hover { background: var(--line); color: var(--ink-2); }
   .btn-icon:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-  .fields { margin: 0; display: flex; flex-direction: column; gap: 20px; }
-  .field { display: flex; flex-direction: column; gap: 6px; }
+  /* Fields card */
+  .fields-card {
+    background: var(--panel); border-radius: var(--radius);
+    border: 1px solid var(--line); box-shadow: var(--shadow-s);
+    overflow: hidden;
+  }
+  .fields { margin: 0; display: flex; flex-direction: column; }
+  .field {
+    display: flex; flex-direction: column; gap: 5px;
+    padding: 14px 20px; border-bottom: 1px solid var(--line);
+  }
+  .field:last-child { border-bottom: none; }
 
   dt {
     font-size: 10px; font-weight: 700; color: var(--ink-4);
@@ -298,8 +311,7 @@
   .tags-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .tag {
     background: var(--accent-soft); color: var(--accent-ink);
-    padding: 3px 10px; border-radius: 999px;
-    font-size: 12px; font-weight: 500;
+    padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 500;
   }
 
   .field-value { color: var(--ink); flex: 0 1 auto; }
@@ -310,8 +322,8 @@
   .pw-actions { display: flex; align-items: center; gap: 6px; }
 
   .pw-mask {
-    font-family: ui-monospace, monospace; letter-spacing: .15em;
-    color: var(--ink-3); font-size: 16px;
+    font-family: inherit; letter-spacing: .2em;
+    color: var(--ink-3); font-size: 18px;
   }
   .pw-revealed {
     font-family: ui-monospace, monospace; font-size: 14px;
@@ -337,16 +349,13 @@
   .btn-outline.copied { background: var(--success-soft); border-color: var(--success); color: var(--success); }
   .btn-outline.errored { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
 
-  .btn-copy-pw {
-    white-space: nowrap;
-  }
+  .btn-copy-pw { white-space: nowrap; }
 
   .copy-btn {
     display: flex; align-items: center; gap: 4px;
     background: none; border: 1px solid var(--line-strong); color: var(--ink-3);
     height: 24px; padding: 0 8px; border-radius: var(--radius-s);
-    cursor: pointer; font-size: 11px; font-family: inherit;
-    transition: all .15s ease;
+    cursor: pointer; font-size: 11px; font-family: inherit; transition: all .15s ease;
   }
   .copy-btn:hover { background: var(--bg); color: var(--accent); border-color: var(--accent); }
   .copy-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -358,4 +367,8 @@
   .link:hover { text-decoration: underline; }
 
   .field-empty { color: var(--ink-4); font-style: italic; font-size: 13px; }
+
+  .meta {
+    margin: 0; font-size: 11px; color: var(--ink-4); text-align: center; padding: 4px 0;
+  }
 </style>

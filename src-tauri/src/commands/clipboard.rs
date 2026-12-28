@@ -14,8 +14,7 @@ fn set_clipboard(text: String) -> Result<(), AppError> {
         .map_err(|e| AppError::Other(e.to_string()))
 }
 
-/// Rate gate for clipboard copy commands (feedback: 接口频率限制).
-/// Pass `secret` = true for password/TOTP copies (guarded path).
+/// Rate gate for clipboard copy commands.
 fn check_copy_rate(state: &State<AppState>) -> Result<(), AppError> {
     let mut inner = lock_inner(state);
     if let Some(t) = inner.last_copy_at {
@@ -27,109 +26,85 @@ fn check_copy_rate(state: &State<AppState>) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Write a secret to the clipboard through the guarded path:
+/// record the guard value, zeroize the caller's copy, and spawn the
+/// 30-second conditional cleanup thread.
+fn set_guarded_clipboard(mut secret: String, state: &State<AppState>) -> Result<(), AppError> {
+    set_clipboard(secret.clone())?;
+
+    let clip_check = secret.clone();
+    lock_inner(state).clip_secret = Some(secret.clone());
+    secret.zeroize();
+
+    std::thread::spawn({
+        let mut clip_check = clip_check;
+        move || {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            if let Ok(mut cb) = arboard::Clipboard::new() {
+                if let Ok(current) = cb.get_text() {
+                    if current == clip_check {
+                        let _ = cb.set_text("");
+                    }
+                }
+            }
+            clip_check.zeroize();
+        }
+    });
+
+    Ok(())
+}
+
+/// Best-effort audit flush — log the event and persist; on failure only
+/// print to stderr so clipboard cleanup is never blocked (N2).
+fn log_copy_event(state: &State<AppState>, event: &'static str, detail: String) {
+    if let Err(e) = with_session(state, |s| {
+        s.log_event_deferred(event, &detail);
+        s.flush_audit()
+    }) {
+        eprintln!("copy audit flush failed (non-fatal): {e}");
+    }
+}
+
 #[tauri::command]
 pub fn generate_password(opts: GenerateOptions) -> Result<String, AppError> {
     crate::generator::generate(&opts).map_err(AppError::Invalid)
 }
 
+/// Copy username through the same guarded clipboard path as password/TOTP
+/// so usernames are treated as sensitive data consistently.
 #[tauri::command]
 pub fn copy_username(entry_id: String, state: State<AppState>) -> Result<(), AppError> {
     check_copy_rate(&state)?;
     let (username, title) = with_session_ref(&state, |s| {
         Ok((s.username_of(&entry_id)?, s.title_of(&entry_id)?))
     })?;
-    set_clipboard(username)?;
-    with_session(&state, |s| {
-        s.log_event_deferred(audit::USERNAME_COPIED, &format!("复制用户名：{title}"));
-        Ok(())
-    })
+    set_guarded_clipboard(username, &state)?;
+    log_copy_event(&state, audit::USERNAME_COPIED, format!("复制用户名：{title}"));
+    Ok(())
 }
 
 #[tauri::command]
 pub fn copy_password(entry_id: String, state: State<AppState>) -> Result<(), AppError> {
     check_copy_rate(&state)?;
-    let (mut password, title) = with_session_ref(&state, |s| {
+    let (password, title) = with_session_ref(&state, |s| {
         Ok((s.password_of(&entry_id)?, s.title_of(&entry_id)?))
     })?;
-
-    set_clipboard(password.clone())?;
-
-    let clip_check = password.clone();
-    lock_inner(&state).clip_secret = Some(password.clone());
-    password.zeroize();
-
-    // Spawn 30-second cleanup immediately after writing to clipboard so the
-    // secret is always cleared even when audit flush later fails (N2).
-    std::thread::spawn({
-        let mut clip_check = clip_check;
-        move || {
-            std::thread::sleep(std::time::Duration::from_secs(30));
-            if let Ok(mut cb) = arboard::Clipboard::new() {
-                if let Ok(current) = cb.get_text() {
-                    if current == clip_check {
-                        let _ = cb.set_text("");
-                    }
-                }
-            }
-            clip_check.zeroize();
-        }
-    });
-
-    // Audit flush is best-effort; a persist failure here must not prevent
-    // clipboard cleanup (N2).
-    if let Err(e) = with_session(&state, |s| {
-        s.log_event_deferred(audit::PASSWORD_COPIED, &format!("复制密码：{title}"));
-        s.flush_audit()
-    }) {
-        eprintln!("copy_password: audit flush failed (non-fatal): {e}");
-    }
-
+    set_guarded_clipboard(password, &state)?;
+    log_copy_event(&state, audit::PASSWORD_COPIED, format!("复制密码：{title}"));
     Ok(())
 }
 
-/// Copy the TOTP secret for an entry through the same 30-second guarded
-/// clipboard path as copy_password (R7).
+/// Copy the TOTP secret through the same 30-second guarded clipboard path (R7).
 #[tauri::command]
 pub fn copy_totp_secret(entry_id: String, state: State<AppState>) -> Result<(), AppError> {
     check_copy_rate(&state)?;
-    let (mut secret, title) = with_session_ref(&state, |s| {
+    let (secret, title) = with_session_ref(&state, |s| {
         Ok((s.totp_secret_of(&entry_id)?, s.title_of(&entry_id)?))
     })?;
     if secret.is_empty() {
         return Err(AppError::Invalid("该条目没有 TOTP 密钥".into()));
     }
-
-    set_clipboard(secret.clone())?;
-
-    let clip_check = secret.clone();
-    lock_inner(&state).clip_secret = Some(secret.clone());
-    secret.zeroize();
-
-    // Spawn cleanup thread immediately — before audit flush so the secret is
-    // always cleared even when persist fails (N2).
-    std::thread::spawn({
-        let mut clip_check = clip_check;
-        move || {
-            std::thread::sleep(std::time::Duration::from_secs(30));
-            if let Ok(mut cb) = arboard::Clipboard::new() {
-                if let Ok(current) = cb.get_text() {
-                    if current == clip_check {
-                        let _ = cb.set_text("");
-                    }
-                }
-            }
-            clip_check.zeroize();
-        }
-    });
-
-    // Audit flush is best-effort; failure here must not leave the secret
-    // unguarded (N2).
-    if let Err(e) = with_session(&state, |s| {
-        s.log_event_deferred(audit::TOTP_COPIED, &format!("复制 TOTP 密钥：{title}"));
-        s.flush_audit()
-    }) {
-        eprintln!("copy_totp_secret: audit flush failed (non-fatal): {e}");
-    }
-
+    set_guarded_clipboard(secret, &state)?;
+    log_copy_event(&state, audit::TOTP_COPIED, format!("复制 TOTP 密钥：{title}"));
     Ok(())
 }

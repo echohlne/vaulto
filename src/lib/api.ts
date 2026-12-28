@@ -61,17 +61,14 @@ export function errCode(e: unknown): string {
   return '';
 }
 
-/** Format a timestamp string from Rust in the user's LOCAL timezone. */
+/** Format a timestamp string from Rust in the user's LOCAL timezone.
+ *  Timestamp parsing is delegated to tsToMs (single source). */
 export function formatTs(ts: string): string {
-  if (ts.startsWith('unix:')) {
-    const secs = parseInt(ts.slice(5), 10);
-    if (!isNaN(secs)) {
-      const d = new Date(secs * 1000);
-      const pad = (n: number) => String(n).padStart(2, '0');
-      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-    }
-  }
-  return ts;
+  const ms = tsToMs(ts);
+  if (ms === null) return ts;
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 export const api = {
@@ -115,6 +112,8 @@ export const api = {
     invoke("reset_vault_location", { deleteCustom }),
   defaultExportPath: (format: string): Promise<string> =>
     invoke("default_export_path", { format }),
+  defaultNativeExportPath: (): Promise<string> =>
+    invoke("default_native_export_path"),
   exportVault: (format: string, path: string, overwrite = false): Promise<number> =>
     invoke("export_vault", { format, path, overwrite }),
   importVault: (format: string, path: string): Promise<ImportResult> =>

@@ -272,18 +272,17 @@
   let deleting = $state(false);
   let actionError = $state('');
 
+  /** Returns an error message if pw fails strength requirements, null if ok. */
+  function masterPasswordError(pw: string): string | null {
+    const r = checkPasswordStrength(pw);
+    return r.ok ? null : r.hint;
+  }
+
   async function createVault() {
     error = '';
     if (creating) return;
-    if (masterPassword.length < 8) {
-      error = '主密码至少 8 位';
-      return;
-    }
-    const complexity = checkPasswordStrength(masterPassword);
-    if (!complexity.ok) {
-      error = complexity.hint;
-      return;
-    }
+    const pwErr = masterPasswordError(masterPassword);
+    if (pwErr) { error = pwErr; return; }
     if (masterPassword !== confirmPassword) {
       error = '两次输入的密码不一致';
       return;
@@ -461,9 +460,8 @@
     pwError = '';
     if (!oldPw.trim()) { pwError = '请输入当前密码'; return; }
     if (!newPw) { pwError = '新密码不能为空'; return; }
-    if (newPw.length < 8) { pwError = '新密码至少 8 位'; return; }
-    const complexity = checkPasswordStrength(newPw);
-    if (!complexity.ok) { pwError = complexity.hint; return; }
+    const pwErr = masterPasswordError(newPw);
+    if (pwErr) { pwError = pwErr; return; }
     if (newPw !== newPw2) { pwError = '两次输入的新密码不一致'; return; }
     pwSaving = true;
     try {
@@ -564,9 +562,15 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="center-screen" onmousedown={handleAuthScreenDown}>
     <div class="auth-win-controls win-controls">
-      <button class="win-btn" title="最小化" onclick={() => getCurrentWindow().minimize()}>─</button>
-      <button class="win-btn" title="最大化 / 还原" onclick={() => getCurrentWindow().toggleMaximize()}>□</button>
-      <button class="win-btn win-close" title="关闭（隐藏到托盘）" onclick={() => getCurrentWindow().close()}>✕</button>
+      <button class="win-btn" title="最小化" onclick={() => getCurrentWindow().minimize()}>
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><line x1="1" y1="5" x2="9" y2="5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      </button>
+      <button class="win-btn" title="最大化 / 还原" onclick={() => getCurrentWindow().toggleMaximize()}>
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><rect x="1" y="1" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.5"/></svg>
+      </button>
+      <button class="win-btn win-close" title="关闭（隐藏到托盘）" onclick={() => getCurrentWindow().close()}>
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2 2L8 8M8 2L2 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      </button>
     </div>
     <div class="auth-card">
       <div class="auth-brand">
@@ -576,7 +580,7 @@
       </div>
       <form onsubmit={e => { e.preventDefault(); createVault(); }}>
         <input type="password" bind:value={masterPassword} bind:this={pwInput}
-          placeholder="设置主密码（至少 8 位）" disabled={creating} />
+          placeholder="设置主密码（至少 12 位）" disabled={creating} />
         {#if createStrength}
           <div class="strength-bar">
             <span class="strength-label" style:color={createStrength.color}>{createStrength.label}</span>
@@ -600,9 +604,15 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="center-screen" onmousedown={handleAuthScreenDown}>
     <div class="auth-win-controls win-controls">
-      <button class="win-btn" title="最小化" onclick={() => getCurrentWindow().minimize()}>─</button>
-      <button class="win-btn" title="最大化 / 还原" onclick={() => getCurrentWindow().toggleMaximize()}>□</button>
-      <button class="win-btn win-close" title="关闭（隐藏到托盘）" onclick={() => getCurrentWindow().close()}>✕</button>
+      <button class="win-btn" title="最小化" onclick={() => getCurrentWindow().minimize()}>
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><line x1="1" y1="5" x2="9" y2="5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      </button>
+      <button class="win-btn" title="最大化 / 还原" onclick={() => getCurrentWindow().toggleMaximize()}>
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><rect x="1" y="1" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.5"/></svg>
+      </button>
+      <button class="win-btn win-close" title="关闭（隐藏到托盘）" onclick={() => getCurrentWindow().close()}>
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2 2L8 8M8 2L2 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      </button>
     </div>
     <div class="auth-card">
       <div class="auth-brand">
@@ -641,9 +651,15 @@
         <button class="topbar-btn" onclick={() => (showAuditLog = true)}>操作日志</button>
         <button class="topbar-btn topbar-btn-lock" onclick={lock}>锁定</button>
         <span class="win-controls">
-          <button class="win-btn" title="最小化" onclick={() => getCurrentWindow().minimize()}>─</button>
-          <button class="win-btn" title="最大化 / 还原" onclick={() => getCurrentWindow().toggleMaximize()}>□</button>
-          <button class="win-btn win-close" title="关闭" onclick={() => getCurrentWindow().close()}>✕</button>
+          <button class="win-btn" title="最小化" onclick={() => getCurrentWindow().minimize()}>
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><line x1="1" y1="5" x2="9" y2="5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          </button>
+          <button class="win-btn" title="最大化 / 还原" onclick={() => getCurrentWindow().toggleMaximize()}>
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><rect x="1" y="1" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.5"/></svg>
+          </button>
+          <button class="win-btn win-close" title="关闭" onclick={() => getCurrentWindow().close()}>
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2 2L8 8M8 2L2 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          </button>
         </span>
       </div>
     </header>
@@ -712,7 +728,7 @@
             </label>
             <label class="field">
               <span>新密码</span>
-              <input type="password" bind:value={newPw} placeholder="新主密码（至少 8 位）" disabled={pwSaving} />
+              <input type="password" bind:value={newPw} placeholder="新主密码（至少 12 位）" disabled={pwSaving} />
             </label>
             <label class="field">
               <span>确认新密码</span>
@@ -913,8 +929,12 @@
   /* ---- Auth screens ---------------------------------------------------- */
   .center-screen {
     display: flex; align-items: center; justify-content: center;
-    min-height: 100vh;
+    min-height: 100vh; position: relative;
     background: linear-gradient(135deg, var(--navy-900) 0%, #1a1f3a 60%, var(--navy-800) 100%);
+  }
+  .auth-win-controls {
+    position: absolute; top: 8px; right: 8px;
+    margin-left: 0 !important; border-left: none !important; padding-left: 0 !important;
   }
   .loading-text { color: #94a3b8; font-size: 14px; }
 
