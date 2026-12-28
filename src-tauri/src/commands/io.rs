@@ -4,7 +4,7 @@ use crate::error::AppError;
 use crate::import_export::ImportResult;
 use tauri::State;
 
-use super::{lock_inner, with_session, with_session_ref, AppState};
+use super::{with_session, with_session_ref, AppState};
 
 /// Maximum accepted import file size (10 MiB).
 const MAX_IMPORT_SIZE: u64 = 10 * 1024 * 1024;
@@ -23,24 +23,17 @@ pub fn get_vault_location(_state: State<AppState>) -> (String, bool) {
 pub fn set_vault_location(
     new_dir: String,
     delete_old: bool,
-    state: State<AppState>,
+    _state: State<AppState>,
 ) -> Result<(), AppError> {
-    let inner = lock_inner(&state);
-    if inner.session.is_some() {
-        return Err(AppError::Invalid("请先锁定密码库，再更改存储目录".into()));
-    }
-    drop(inner);
+    // Directory migration is allowed in both locked and unlocked state.
+    // The running session's path is frozen until the next launch; the new
+    // path takes effect on restart. No lock required.
     crate::vault::set_vault_dir(&new_dir, delete_old).map_err(AppError::Io)
 }
 
 #[tauri::command]
-pub fn reset_vault_location(delete_custom: bool, state: State<AppState>) -> Result<(), AppError> {
-    let inner = lock_inner(&state);
-    if inner.session.is_some() {
-        return Err(AppError::Invalid("请先锁定密码库，再更改存储目录".into()));
-    }
-    drop(inner);
-    crate::vault::reset_vault_dir(delete_custom).map_err(AppError::Io)
+pub fn reset_vault_location(_state: State<AppState>) -> Result<(), AppError> {
+    crate::vault::reset_vault_dir(false).map_err(AppError::Io)
 }
 
 #[tauri::command]
@@ -173,9 +166,43 @@ pub async fn import_vault(
     })
 }
 
-// ---------------------------------------------------------------------------
-// Scheduled backup commands (#6)
-// ---------------------------------------------------------------------------
+/// Export in Vaulto's native encrypted format: a plain copy of vault.enc.
+/// The exported file is itself encrypted (same keys) and can be imported
+/// back with the original master password — no plaintext ever leaves.
+#[tauri::command]
+pub fn export_vault_native(path: String, overwrite: bool) -> Result<(), AppError> {
+    let src = crate::vault::vault_path();
+    if !src.exists() {
+        return Err(AppError::Invalid("密码库文件不存在".into()));
+    }
+    let dest = std::path::PathBuf::from(&path);
+    if !overwrite && dest.exists() {
+        return Err(AppError::FileExists);
+    }
+    std::fs::copy(&src, &dest)
+        .map(|_| ())
+        .map_err(|e| AppError::Io(format!("导出失败：{e}")))
+}
+
+/// Import a Vaulto native backup (.vaulto): copy over vault.enc and reload
+/// on the next launch.  The current session is preserved; the new file takes
+/// effect after restart.
+#[tauri::command]
+pub fn import_vault_native(path: String) -> Result<(), AppError> {
+    let meta = std::fs::metadata(&path)
+        .map_err(|e| AppError::Io(format!("读取文件信息失败：{e}")))?;
+    if meta.len() > 64 * 1024 * 1024 {
+        return Err(AppError::Invalid("文件过大，最大支持 64 MiB".into()));
+    }
+    let dest = crate::vault::vault_path();
+    // Atomic overwrite: write to tmp then rename.
+    let tmp = dest.with_extension("enc.import.tmp");
+    std::fs::copy(&path, &tmp)
+        .map_err(|e| AppError::Io(format!("复制文件失败：{e}")))?;
+    std::fs::rename(&tmp, &dest)
+        .map_err(|e| AppError::Io(format!("替换密码库失败：{e}")))?;
+    Ok(())
+}
 
 #[tauri::command]
 pub fn get_backup_interval() -> u64 {
@@ -186,6 +213,41 @@ pub fn get_backup_interval() -> u64 {
 pub fn set_backup_interval(secs: u64) -> Result<(), AppError> {
     let v = if secs == 0 { None } else { Some(secs) };
     crate::vault::set_backup_interval(v).map_err(AppError::Io)
+}
+
+/// Auto-lock options returned to the frontend.
+#[derive(serde::Serialize)]
+pub struct AutoLockOptions {
+    /// Idle auto-lock delay in seconds (0 = disabled / use default).
+    pub idle_lock_secs: u64,
+    /// Unfocus auto-lock delay in seconds (0 = disabled).
+    pub unfocus_lock_secs: u64,
+}
+
+/// Return the current auto-lock config (None fields fall back to defaults).
+#[tauri::command]
+pub fn get_auto_lock_options() -> AutoLockOptions {
+    let cfg = crate::storage::VaultPaths::resolve_default().read_config();
+    AutoLockOptions {
+        idle_lock_secs: cfg.idle_lock_secs.unwrap_or(300),
+        unfocus_lock_secs: cfg.unfocus_lock_secs.unwrap_or(120),
+    }
+}
+
+/// Persist auto-lock delays. 0 means "disabled" for unfocus; for idle, 0
+/// is treated as "restore default" (300 s) since permanent idle-lock disable
+/// is not a useful setting.
+#[tauri::command]
+pub fn set_auto_lock_options(idle_lock_secs: u64, unfocus_lock_secs: u64) -> Result<(), AppError> {
+    let paths = crate::storage::VaultPaths::resolve_default();
+    let mut cfg = paths.read_config();
+    cfg.idle_lock_secs = if idle_lock_secs == 0 {
+        None
+    } else {
+        Some(idle_lock_secs)
+    };
+    cfg.unfocus_lock_secs = Some(unfocus_lock_secs);
+    paths.write_config(&cfg).map_err(AppError::Io)
 }
 
 #[tauri::command]

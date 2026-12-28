@@ -19,6 +19,12 @@ pub struct VaultoConfig {
     /// Allowed values: 86400 (1d), 259200 (3d), 604800 (1w), 2592000 (30d).
     #[serde(default)]
     pub backup_every_secs: Option<u64>,
+    /// Idle auto-lock delay in seconds (None = default 300s).
+    #[serde(default)]
+    pub idle_lock_secs: Option<u64>,
+    /// Unfocus auto-lock delay in seconds (None = default 120s; 0 = disabled).
+    #[serde(default)]
+    pub unfocus_lock_secs: Option<u64>,
 }
 
 fn app_base() -> PathBuf {

@@ -14,32 +14,50 @@ use tauri::{Manager, WindowEvent};
 
 use commands::AppState;
 
-/// How long the window must stay unfocused before the vault is locked.
-const UNFOCUS_LOCK_AFTER: Duration = Duration::from_secs(120);
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Single instance only: a second launch focuses the existing window
+        // instead of spawning another process.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+        }))
         .manage(AppState::new())
         .setup(|app| {
             let handle = app.handle().clone();
 
-            // Background thread: inactivity auto-lock (5 min) and
-            // unfocus auto-lock (2 min). Runs every 15 seconds.
+            // Background thread: inactivity auto-lock and unfocus auto-lock.
+            // Runs every 15 seconds; reads config each tick so changes take
+            // effect without a restart.
             std::thread::spawn(move || {
                 loop {
                     std::thread::sleep(Duration::from_secs(15));
                     let state = handle.state::<AppState>();
+
+                    // Read current thresholds from config (defaults: 300s / 120s).
+                    let cfg = crate::storage::VaultPaths::resolve_default().read_config();
+                    let idle_threshold = Duration::from_secs(
+                        cfg.idle_lock_secs.filter(|&s| s > 0).unwrap_or(300),
+                    );
+                    // unfocus_lock_secs == 0 means disabled.
+                    let unfocus_threshold = cfg.unfocus_lock_secs.map(|s| {
+                        if s == 0 { None } else { Some(Duration::from_secs(s)) }
+                    }).unwrap_or(Some(Duration::from_secs(120)));
 
                     // R9: check + clear in a single lock acquisition to
                     // eliminate TOCTOU between the two operations.
                     let had_session = {
                         let mut inner = commands::lock_inner(&state);
 
-                        let idle = inner.last_active.elapsed() > Duration::from_secs(300);
-                        let unfocus = inner
-                            .unfocused_since
-                            .map(|t| t.elapsed() > UNFOCUS_LOCK_AFTER)
+                        let idle = inner.last_active.elapsed() > idle_threshold;
+                        let unfocus = unfocus_threshold
+                            .and_then(|thresh| {
+                                inner.unfocused_since.map(|t| t.elapsed() > thresh)
+                            })
                             .unwrap_or(false);
 
                         if (idle || unfocus) && inner.session.is_some() {
@@ -110,7 +128,25 @@ pub fn run() {
                     .icon(app.default_window_icon().unwrap().clone())
                     .tooltip("Vaulto")
                     .menu(&menu)
-                    .show_menu_on_left_click(true)
+                    .show_menu_on_left_click(false)
+                    // Left-click on tray icon toggles window visibility.
+                    .on_tray_icon_event(|tray, event| {
+                        if let tauri::tray::TrayIconEvent::Click {
+                            button: tauri::tray::MouseButton::Left,
+                            button_state: tauri::tray::MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            if let Some(win) = tray.app_handle().get_webview_window("main") {
+                                if win.is_visible().unwrap_or(false) {
+                                    let _ = win.hide();
+                                } else {
+                                    let _ = win.show();
+                                    let _ = win.set_focus();
+                                }
+                            }
+                        }
+                    })
                     .on_menu_event(move |tray_app, event| {
                         match event.id.as_ref() {
                             "show" => {
@@ -145,15 +181,24 @@ pub fn run() {
 
             Ok(())
         })
+        // Close button hides to tray instead of quitting.
         .on_window_event(|window, event| {
-            if let WindowEvent::Focused(focused) = event {
-                let state = window.state::<AppState>();
-                let mut inner = commands::lock_inner(&state);
-                if *focused {
-                    inner.unfocused_since = None;
-                } else if inner.unfocused_since.is_none() {
-                    inner.unfocused_since = Some(Instant::now());
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    // Prevent the default close; just hide to tray.
+                    api.prevent_close();
+                    let _ = window.hide();
                 }
+                WindowEvent::Focused(focused) => {
+                    let state = window.state::<AppState>();
+                    let mut inner = commands::lock_inner(&state);
+                    if *focused {
+                        inner.unfocused_since = None;
+                    } else if inner.unfocused_since.is_none() {
+                        inner.unfocused_since = Some(Instant::now());
+                    }
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -182,9 +227,13 @@ pub fn run() {
             commands::io::default_export_path,
             commands::io::export_vault,
             commands::io::import_vault,
+            commands::io::export_vault_native,
+            commands::io::import_vault_native,
             commands::io::get_backup_interval,
             commands::io::set_backup_interval,
             commands::io::run_backup_now,
+            commands::io::get_auto_lock_options,
+            commands::io::set_auto_lock_options,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

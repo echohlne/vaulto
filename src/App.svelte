@@ -99,10 +99,13 @@
   let ieFormat = $state('bitwarden');
   let exportPath = $state('');
   let importPath = $state('');
+  let nativeExportPath = $state('');
+  let nativeImportPath = $state('');
   let ieSaving = $state(false);
-  let ieOp = $state<'export' | 'import' | ''>('');
+  let ieOp = $state<'export' | 'import' | 'native-export' | 'native-import' | ''>('');
   let exportResult = $state<number | null>(null);
   let importResult = $state<ImportResult | null>(null);
+  let nativeSaved = $state('');
   let ieError = $state('');
 
   async function refreshExportPath() {
@@ -112,6 +115,105 @@
     try {
       exportPath = await api.defaultExportPath(ieFormat);
     } catch { /* non-fatal */ }
+  }
+
+  async function refreshNativeExportPath() {
+    const isAutoFill = !nativeExportPath || /vaulto_backup_\d+\.vaulto$/.test(nativeExportPath);
+    if (!isAutoFill) return;
+    try {
+      const csv = await api.defaultExportPath(ieFormat);
+      const ts = Math.floor(Date.now() / 1000);
+      nativeExportPath = csv.replace(/[^\\/]+$/, `vaulto_backup_${ts}.vaulto`);
+    } catch { /* non-fatal */ }
+  }
+
+  async function doNativeExport() {
+    ieError = ''; nativeSaved = '';
+    if (!nativeExportPath.trim()) { ieError = '请填写备份文件路径'; return; }
+    if (!confirm('将导出一份加密的 Vaulto 备份文件（需用当前主密码恢复）。确认导出？')) return;
+    ieSaving = true; ieOp = 'native-export';
+    try {
+      await api.exportVaultNative(nativeExportPath.trim(), false);
+      nativeSaved = '备份已导出';
+    } catch (e) {
+      if (errCode(e) === 'file_exists') {
+        if (confirm('目标文件已存在。确认覆盖？')) {
+          try {
+            await api.exportVaultNative(nativeExportPath.trim(), true);
+            nativeSaved = '备份已导出';
+          } catch (e2) {
+            ieError = errMsg(e2);
+          }
+        }
+      } else {
+        ieError = errMsg(e);
+      }
+    } finally {
+      ieSaving = false; ieOp = '';
+    }
+  }
+
+  async function doNativeImport() {
+    ieError = ''; nativeSaved = '';
+    if (!nativeImportPath.trim()) { ieError = '请填写备份文件路径'; return; }
+    if (!confirm('导入备份将替换当前密码库文件，替换将在重启 Vaulto 后生效。确认导入？')) return;
+    ieSaving = true; ieOp = 'native-import';
+    try {
+      await api.importVaultNative(nativeImportPath.trim());
+      nativeSaved = '备份已导入，重启 Vaulto 后生效';
+    } catch (e) {
+      ieError = errMsg(e);
+    } finally {
+      ieSaving = false; ieOp = '';
+    }
+  }
+
+  // ---- Scheduled backup ------------------------------------------------------
+  let backupSecs = $state(0);
+  let backupSaving = $state(false);
+  let backupError = $state('');
+  let backupSaved = $state(false);
+  let backupNowResult = $state('');
+
+  const BACKUP_OPTIONS = [
+    { value: 0, label: '关闭' },
+    { value: 86400, label: '每天' },
+    { value: 259200, label: '每 3 天' },
+    { value: 604800, label: '每周' },
+    { value: 2592000, label: '每 30 天' },
+  ];
+
+  async function loadBackupSettings() {
+    try {
+      backupSecs = await api.getBackupInterval();
+    } catch { /* non-fatal */ }
+  }
+
+  async function saveBackupInterval() {
+    backupError = ''; backupSaved = false;
+    backupSaving = true;
+    try {
+      await api.setBackupInterval(backupSecs);
+      backupSaved = true;
+      setTimeout(() => { backupSaved = false; }, 2000);
+    } catch (e) {
+      backupError = errMsg(e);
+    } finally {
+      backupSaving = false;
+    }
+  }
+
+  async function backupNow() {
+    backupError = ''; backupNowResult = '';
+    backupSaving = true;
+    try {
+      const name = await api.runBackupNow();
+      backupNowResult = name ? `已创建备份：${name}` : '当前无密码库或无变更，未创建备份';
+    } catch (e) {
+      backupError = errMsg(e);
+    } finally {
+      backupSaving = false;
+    }
   }
 
   async function doExport() {
@@ -236,6 +338,15 @@
     getCurrentWindow().startDragging();
   }
 
+  /** Window drag for auth screens (uninitialized / locked): dragging the
+   *  background moves the frameless window; inputs/buttons stay clickable. */
+  function handleAuthScreenDown(e: MouseEvent) {
+    const target = e.target as HTMLElement;
+    if (target.closest('button, input, a, select, textarea')) return;
+    if (e.button !== 0) return;
+    getCurrentWindow().startDragging();
+  }
+
   async function lock() {
     try {
       await api.lock();
@@ -290,13 +401,49 @@
 
   let settingsLockedOnly = $state(false);
 
+  // ---- Auto-lock config ---------------------------------------------------
+  // idle: seconds before locking on inactivity (0 = use default 300s label)
+  // unfocus: seconds before locking on window blur (0 = disabled)
+  let autoLockIdle = $state(300);
+  let autoLockUnfocus = $state(120);
+  let autoLockSaving = $state(false);
+  let autoLockError = $state('');
+  let autoLockSaved = $state(false);
+
+  async function loadAutoLockOptions() {
+    try {
+      const opts = await api.getAutoLockOptions();
+      autoLockIdle = opts.idle_lock_secs;
+      autoLockUnfocus = opts.unfocus_lock_secs;
+    } catch { /* non-fatal */ }
+  }
+
+  async function saveAutoLockOptions() {
+    autoLockError = ''; autoLockSaved = false;
+    autoLockSaving = true;
+    try {
+      await api.setAutoLockOptions(autoLockIdle, autoLockUnfocus);
+      autoLockSaved = true;
+      setTimeout(() => { autoLockSaved = false; }, 2000);
+    } catch (e) {
+      autoLockError = errMsg(e);
+    } finally {
+      autoLockSaving = false;
+    }
+  }
+
   function openSettings() {
     settingsLockedOnly = false;
     oldPw = ''; newPw = ''; newPw2 = ''; pwError = '';
     dirError = '';
     ieError = ''; exportResult = null; importResult = null;
+    nativeSaved = ''; backupNowResult = '';
+    autoLockError = ''; autoLockSaved = false;
     loadVaultDir();
     refreshExportPath();
+    refreshNativeExportPath();
+    loadAutoLockOptions();
+    loadBackupSettings();
     showSettings = true;
   }
 
@@ -304,6 +451,8 @@
     settingsLockedOnly = true;
     dirError = '';
     loadVaultDir();
+    loadAutoLockOptions();
+    loadBackupSettings();
     showSettings = true;
   }
 
@@ -412,7 +561,13 @@
   <div class="center-screen"><p class="loading-text">加载中…</p></div>
 
 {:else if status === 'Uninitialized'}
-  <div class="center-screen">
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="center-screen" onmousedown={handleAuthScreenDown}>
+    <div class="auth-win-controls win-controls">
+      <button class="win-btn" title="最小化" onclick={() => getCurrentWindow().minimize()}>─</button>
+      <button class="win-btn" title="最大化 / 还原" onclick={() => getCurrentWindow().toggleMaximize()}>□</button>
+      <button class="win-btn win-close" title="关闭（隐藏到托盘）" onclick={() => getCurrentWindow().close()}>✕</button>
+    </div>
     <div class="auth-card">
       <div class="auth-brand">
         <div class="auth-logo-ring"><Logo size={28} /></div>
@@ -442,7 +597,13 @@
   </div>
 
 {:else if status === 'Locked'}
-  <div class="center-screen">
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="center-screen" onmousedown={handleAuthScreenDown}>
+    <div class="auth-win-controls win-controls">
+      <button class="win-btn" title="最小化" onclick={() => getCurrentWindow().minimize()}>─</button>
+      <button class="win-btn" title="最大化 / 还原" onclick={() => getCurrentWindow().toggleMaximize()}>□</button>
+      <button class="win-btn win-close" title="关闭（隐藏到托盘）" onclick={() => getCurrentWindow().close()}>✕</button>
+    </div>
     <div class="auth-card">
       <div class="auth-brand">
         <div class="auth-logo-ring"><Logo size={28} /></div>
@@ -573,23 +734,20 @@
             当前：<code class="dir-path">{vaultDir || '加载中…'}</code>
             {#if vaultDirCustom}<span class="badge-custom">自定义</span>{:else}<span class="badge-default">默认</span>{/if}
           </p>
-          {#if status === 'Unlocked'}
-            <p class="settings-warn">当前密码库已解锁，请先锁定再迁移目录</p>
-          {/if}
           <div class="row">
             <input type="text" class="input" bind:value={newVaultDir}
-              placeholder="如：D:\MyVaults" disabled={dirSaving || status === 'Unlocked'} />
+              placeholder="如：D:\MyVaults" disabled={dirSaving} />
             <button class="btn-sm-primary" onclick={applyVaultDir}
-              disabled={dirSaving || !newVaultDir.trim() || status === 'Unlocked'}>
+              disabled={dirSaving || !newVaultDir.trim()}>
               {dirSaving ? '迁移中…' : '应用'}
             </button>
             {#if vaultDirCustom}
-              <button class="btn-sm-secondary" onclick={restoreDefaultDir} disabled={dirSaving || status === 'Unlocked'}>
+              <button class="btn-sm-secondary" onclick={restoreDefaultDir} disabled={dirSaving}>
                 恢复默认
               </button>
             {/if}
           </div>
-          <p class="settings-hint">更改目录需先锁定密码库；原文件将复制到新目录，旧文件保留（建议手动删除）。</p>
+          <p class="settings-hint">迁移后下次启动生效；原文件将复制到新目录，旧文件保留（建议手动删除）。</p>
           {#if dirError}<p class="error">{dirError}</p>{/if}
         </section>
 
@@ -645,9 +803,87 @@
             {/if}
           </div>
 
+          <div class="ie-group">
+            <p class="ie-group-title">加密备份（Vaulto 原生格式）</p>
+            <p class="settings-hint">导出为加密文件，仅可用当前主密码恢复，不会泄露明文。</p>
+            <div class="row">
+              <input type="text" class="input" bind:value={nativeExportPath}
+                placeholder="备份文件完整路径，如 C:\Users\you\Desktop\vaulto_backup.vaulto"
+                disabled={ieSaving} />
+              <button class="btn-sm-primary" onclick={doNativeExport}
+                disabled={ieSaving || !nativeExportPath.trim()}>
+                {ieSaving && ieOp === 'native-export' ? '导出中…' : '导出备份'}
+              </button>
+            </div>
+            <div class="row">
+              <input type="text" class="input" bind:value={nativeImportPath}
+                placeholder="备份文件完整路径（.vaulto）"
+                disabled={ieSaving} />
+              <button class="btn-sm-secondary" onclick={doNativeImport}
+                disabled={ieSaving || !nativeImportPath.trim()}>
+                {ieSaving && ieOp === 'native-import' ? '导入中…' : '导入备份'}
+              </button>
+            </div>
+            {#if nativeSaved}<p class="ie-ok">{nativeSaved}</p>{/if}
+          </div>
+
           {#if ieError}<p class="error">{ieError}</p>{/if}
         </section>
         {/if}
+
+        <section class="settings-section">
+          <h3 class="section-title">自动锁定</h3>
+          <p class="settings-hint">解锁状态下长时间无操作或窗口失去焦点时自动锁定密码库。</p>
+          <div class="row">
+            <span class="row-label">无操作锁定</span>
+            <select class="input select" bind:value={autoLockIdle} disabled={autoLockSaving}>
+              <option value={0}>默认（5 分钟）</option>
+              <option value={60}>1 分钟</option>
+              <option value={300}>5 分钟</option>
+              <option value={900}>15 分钟</option>
+              <option value={1800}>30 分钟</option>
+            </select>
+          </div>
+          <div class="row">
+            <span class="row-label">失焦锁定</span>
+            <select class="input select" bind:value={autoLockUnfocus} disabled={autoLockSaving}>
+              <option value={0}>关闭</option>
+              <option value={30}>30 秒</option>
+              <option value={60}>1 分钟</option>
+              <option value={120}>2 分钟</option>
+              <option value={300}>5 分钟</option>
+            </select>
+          </div>
+          <div class="section-actions">
+            <button class="btn-sm-primary" onclick={saveAutoLockOptions} disabled={autoLockSaving}>
+              {autoLockSaving ? '保存中…' : '保存'}
+            </button>
+            {#if autoLockSaved}<span class="ie-ok">已保存</span>{/if}
+          </div>
+          {#if autoLockError}<p class="error">{autoLockError}</p>{/if}
+        </section>
+
+        <section class="settings-section">
+          <h3 class="section-title">定时备份</h3>
+          <p class="settings-hint">按设定间隔自动复制一份加密备份到密码库目录（保留最近 7 份）。</p>
+          <div class="row">
+            <span class="row-label">备份频率</span>
+            <select class="input select" bind:value={backupSecs} disabled={backupSaving}>
+              {#each BACKUP_OPTIONS as opt}
+                <option value={opt.value}>{opt.label}</option>
+              {/each}
+            </select>
+            <button class="btn-sm-primary" onclick={saveBackupInterval} disabled={backupSaving}>
+              {backupSaving ? '保存中…' : '保存'}
+            </button>
+            <button class="btn-sm-secondary" onclick={backupNow} disabled={backupSaving}>
+              立即备份
+            </button>
+            {#if backupSaved}<span class="ie-ok">已保存</span>{/if}
+          </div>
+          {#if backupNowResult}<p class="ie-ok">{backupNowResult}</p>{/if}
+          {#if backupError}<p class="error">{backupError}</p>{/if}
+        </section>
       </div>
 
       <div class="settings-footer">
@@ -880,11 +1116,6 @@
   }
   .settings-desc { margin: 0; font-size: 13px; color: var(--ink-2); line-height: 1.6; }
   .settings-hint { margin: 0; font-size: 12px; color: var(--ink-4); line-height: 1.6; }
-  .settings-warn {
-    margin: 0; font-size: 12px; color: var(--warn-ink);
-    background: var(--warn-soft); border-radius: var(--radius-s);
-    padding: 8px 12px;
-  }
   .dir-path {
     font-family: ui-monospace, monospace; font-size: 12px;
     background: var(--bg); padding: 2px 6px; border-radius: 4px;

@@ -1501,6 +1501,8 @@ mod tests {
             .write_config(&VaultoConfig {
                 vault_dir: Some("/custom/path".into()),
                 backup_every_secs: Some(86400),
+                idle_lock_secs: None,
+                unfocus_lock_secs: None,
             })
             .unwrap();
         let cfg = paths.read_config();

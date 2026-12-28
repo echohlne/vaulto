@@ -119,6 +119,20 @@ export const api = {
     invoke("export_vault", { format, path, overwrite }),
   importVault: (format: string, path: string): Promise<ImportResult> =>
     invoke("import_vault", { format, path }),
+  exportVaultNative: (path: string, overwrite = false): Promise<void> =>
+    invoke("export_vault_native", { path, overwrite }),
+  importVaultNative: (path: string): Promise<void> =>
+    invoke("import_vault_native", { path }),
+  getBackupInterval: (): Promise<number> =>
+    invoke("get_backup_interval"),
+  setBackupInterval: (secs: number): Promise<void> =>
+    invoke("set_backup_interval", { secs }),
+  runBackupNow: (): Promise<string> =>
+    invoke("run_backup_now"),
+  getAutoLockOptions: (): Promise<{ idle_lock_secs: number; unfocus_lock_secs: number }> =>
+    invoke("get_auto_lock_options"),
+  setAutoLockOptions: (idleLockSecs: number, unfocusLockSecs: number): Promise<void> =>
+    invoke("set_auto_lock_options", { idleLockSecs, unfocusLockSecs }),
 };
 
 /** Parse a YYYY-MM-DD string as local midnight (not UTC). */
