@@ -27,6 +27,28 @@ pub struct VaultoConfig {
     pub unfocus_lock_secs: Option<u64>,
 }
 
+/// Persisted authentication state — survives restarts so lockout survives a
+/// deliberate restart-to-bypass attack (X4). Also holds the pending-native-import
+/// flag so a vault replacement is audited even when the app restarts between
+/// import and next unlock (Y8).
+#[derive(Debug, Serialize, Deserialize, Default)]
+pub struct AuthState {
+    /// Consecutive failed unlock attempts.
+    #[serde(default)]
+    pub failed_unlocks: u32,
+    /// Epoch-seconds at which the lockout expires (None = not locked out).
+    #[serde(default)]
+    pub locked_until_secs: Option<u64>,
+    /// Set by import_vault_native; flushed as NATIVE_IMPORTED audit on next
+    /// successful unlock (Y8). Survives restart.
+    #[serde(default)]
+    pub pending_native_import: bool,
+}
+
+fn auth_state_path() -> PathBuf {
+    base_dir().join("auth_state.json")
+}
+
 fn app_base() -> PathBuf {
     dirs::data_dir()
         .or_else(dirs::home_dir)
@@ -106,6 +128,32 @@ pub struct VaultPaths {
 }
 
 impl VaultPaths {
+    /// Read persisted auth state from the sidecar (defaults when absent or
+    /// unreadable — throttle state is a protection, not a correctness path).
+    pub fn read_auth_state() -> AuthState {
+        let path = auth_state_path();
+        if !path.exists() {
+            return AuthState::default();
+        }
+        fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    /// Best-effort persist of auth state (side-channel: lockout persistence).
+    pub fn write_auth_state(state: &AuthState) {
+        let path = auth_state_path();
+        match serde_json::to_string(state) {
+            Ok(s) => {
+                if let Err(e) = fs::write(&path, s) {
+                    eprintln!("vaulto: could not write auth state: {e}");
+                }
+            }
+            Err(e) => eprintln!("vaulto: could not serialize auth state: {e}"),
+        }
+    }
+
     /// Paths for tests / explicit injection.
     pub fn new(vault: impl Into<PathBuf>, config: impl Into<PathBuf>) -> Self {
         Self {

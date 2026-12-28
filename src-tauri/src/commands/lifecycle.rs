@@ -37,6 +37,25 @@ fn check_auth_gate(inner: &mut AppStateInner) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Persist auth throttle state to disk so lockout survives restart (X4).
+fn persist_auth_state(inner: &AppStateInner) {
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let locked_until_secs = inner.unlock_locked_until.map(|t| {
+        let remaining = t
+            .checked_duration_since(std::time::Instant::now())
+            .unwrap_or_default();
+        now_secs.saturating_add(remaining.as_secs())
+    });
+    crate::storage::VaultPaths::write_auth_state(&crate::storage::AuthState {
+        failed_unlocks: inner.failed_unlocks,
+        locked_until_secs,
+        pending_native_import: inner.pending_native_import,
+    });
+}
+
 /// Handle a WrongPassword result: increment failure counter, apply backoff if
 /// needed. The two message parameters let unlock and change_password give
 /// context-specific copy while sharing the same counter logic.
@@ -48,11 +67,13 @@ fn register_failed_auth(
     inner.failed_unlocks += 1;
     if let Some(wait) = unlock_backoff(inner.failed_unlocks) {
         inner.unlock_locked_until = Some(std::time::Instant::now() + wait);
+        persist_auth_state(inner);
         return AppError::Throttled(format!(
             "{throttle_msg}，请约 {} 后再试",
             fmt_wait(wait.as_secs())
         ));
     }
+    persist_auth_state(inner);
     let remaining = MAX_FAILED_UNLOCKS.saturating_sub(inner.failed_unlocks);
     if remaining == 0 {
         AppError::WrongPassword(wrong_pw_msg)
@@ -140,6 +161,8 @@ pub async fn unlock(
                     let _ = s.log_event(audit::NATIVE_IMPORTED, "导入加密备份（已替换密码库文件）");
                 }
             }
+            // Persist cleared auth state (failed_unlocks=0, no lockout, no pending import).
+            persist_auth_state(&inner);
             drop(inner);
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.set_content_protected(true);

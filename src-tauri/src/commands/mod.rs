@@ -40,17 +40,30 @@ pub struct AppState {
 
 impl AppState {
     pub fn new() -> Self {
+        let auth = crate::storage::VaultPaths::read_auth_state();
+        // Convert persisted epoch-seconds lockout to an Instant offset.
+        let unlock_locked_until = auth.locked_until_secs.and_then(|secs| {
+            let now_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            if secs > now_secs {
+                Some(Instant::now() + Duration::from_secs(secs - now_secs))
+            } else {
+                None
+            }
+        });
         Self {
             inner: Mutex::new(AppStateInner {
                 session: None,
                 last_active: Instant::now(),
-                failed_unlocks: 0,
-                unlock_locked_until: None,
+                failed_unlocks: auth.failed_unlocks,
+                unlock_locked_until,
                 unfocused_since: None,
                 clip_secret: None,
                 last_auth_attempt: None,
                 last_copy_at: None,
-                pending_native_import: false,
+                pending_native_import: auth.pending_native_import,
             }),
         }
     }

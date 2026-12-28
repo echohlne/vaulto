@@ -326,6 +326,10 @@ pub fn backup_due_at(paths: &VaultPaths) -> bool {
 // ---------------------------------------------------------------------------
 
 fn set_vault_dir_at(from: &VaultPaths, new_dir: &str, delete_old: bool) -> Result<(), String> {
+    // X10: scheduled-backup target dir is resolved from config at backup time,
+    // so it follows this migration automatically (backups land in the dir that
+    // config.vault_dir points to after the write below). `last_backup_ts` scans
+    // the same dir, so prune rules remain consistent. No extra work needed here.
     let new_path = PathBuf::from(new_dir);
     fs::create_dir_all(&new_path).map_err(|e| format!("无法创建目录：{e}"))?;
 

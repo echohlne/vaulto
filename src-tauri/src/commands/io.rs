@@ -290,7 +290,15 @@ pub fn import_vault_native(path: String, state: State<AppState>) -> Result<(), A
     // The vault is locked here, so audit events (stored inside the encrypted
     // vault) cannot be appended yet. Record a pending marker; the unlock
     // command flushes it as a NATIVE_IMPORTED event once a session opens.
-    lock_inner(&state).pending_native_import = true;
+    // The marker is ALSO persisted to auth_state.json so it survives a restart
+    // between import and the next unlock (Y8).
+    {
+        let mut inner = lock_inner(&state);
+        inner.pending_native_import = true;
+    }
+    let mut auth = crate::storage::VaultPaths::read_auth_state();
+    auth.pending_native_import = true;
+    crate::storage::VaultPaths::write_auth_state(&auth);
     Ok(())
 }
 

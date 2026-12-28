@@ -98,16 +98,34 @@ pub fn with_bom(content: &str) -> Vec<u8> {
     out
 }
 
+/// Strip the formula-injection guard apostrophe that csv_field adds on export.
+/// Only strips when the apostrophe precedes an actual formula-trigger char,
+/// so plain titles starting with apostrophe are NOT affected (Y11).
+fn unguard_field(s: &str) -> String {
+    if let Some(rest) = s.strip_prefix('\'') {
+        if rest.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+            return rest.to_string();
+        }
+    }
+    s.to_string()
+}
+
 /// RFC-4180-ish CSV parser.
 /// Handles quoted fields with embedded commas / newlines / `""` escaped quotes,
 /// CRLF and LF line endings, and an optional UTF-8 BOM.
 /// Iterates over chars (not bytes) so non-ASCII UTF-8 is preserved correctly.
+/// Quotes are only recognized at field-start to avoid mid-field ambiguity (Y14).
 pub fn parse_csv(content: &str) -> Vec<Vec<String>> {
     let content = content.strip_prefix('\u{FEFF}').unwrap_or(content);
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut row: Vec<String> = Vec::new();
     let mut field = String::new();
     let mut in_quotes = false;
+    // Y14: a quote only opens a quoted field when it is the first char of the
+    // field. A quote appearing mid-field is literal data, not a toggle — the
+    // previous parser treated any '"' as a toggle, which desynchronized rows
+    // on files containing stray quotes.
+    let mut at_field_start = true;
     let mut chars = content.chars().peekable();
     while let Some(c) = chars.next() {
         if in_quotes {
@@ -121,16 +139,25 @@ pub fn parse_csv(content: &str) -> Vec<Vec<String>> {
             } else {
                 field.push(c);
             }
+        } else if at_field_start && c == '"' {
+            in_quotes = true;
+            at_field_start = false;
         } else {
             match c {
-                '"' => in_quotes = true,
-                ',' => row.push(std::mem::take(&mut field)),
+                ',' => {
+                    row.push(std::mem::take(&mut field));
+                    at_field_start = true;
+                }
                 '\r' => { /* skip; \n follows for CRLF */ }
                 '\n' => {
                     row.push(std::mem::take(&mut field));
                     rows.push(std::mem::take(&mut row));
+                    at_field_start = true;
                 }
-                _ => field.push(c),
+                _ => {
+                    field.push(c);
+                    at_field_start = false;
+                }
             }
         }
     }
@@ -144,6 +171,9 @@ pub fn parse_csv(content: &str) -> Vec<Vec<String>> {
 // ── Bitwarden CSV ───────────────────────────────────────────────────────────
 // folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp
 
+/// Export to Bitwarden CSV. Known limitation (Y13): the Bitwarden header has no
+/// tags column, so entry tags are silently dropped on export — they survive
+/// only in the 1Password format and in native backups.
 pub fn export_bitwarden(entries: &[Entry]) -> String {
     let mut out = String::from(
         "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n",
@@ -182,10 +212,20 @@ pub fn parse_bitwarden(content: &str) -> Vec<Result<ImportRow, String>> {
     let idx_pass = col("login_password");
     let idx_type = col("type");
     let idx_totp = col("login_totp");
+    // Y15: a missing mandatory column must fail the whole import immediately
+    // with a message naming the column, instead of per-row "title empty" skips
+    // that hide the real cause.
+    if idx_name.is_none() {
+        return vec![Err("缺少 name 列，无法识别 Bitwarden CSV 头部".into())];
+    }
+    // Non-credential fields pass through unguard_field so the export-side
+    // formula-injection apostrophe is stripped on re-import (Y11).
     let get = |row: &[String], idx: Option<usize>| -> String {
-        idx.and_then(|i| row.get(i))
+        let raw = idx
+            .and_then(|i| row.get(i))
             .map(|s| s.trim().to_string())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        unguard_field(&raw)
     };
     // Credential fields must NOT be trimmed — leading/trailing spaces in
     // passwords are significant (Y3).
@@ -244,7 +284,15 @@ pub fn parse_bitwarden(content: &str) -> Vec<Result<ImportRow, String>> {
 pub fn export_onepassword(entries: &[Entry]) -> String {
     let mut out = String::from("Title,Username,Password,URL,Notes,Tags,OTPAuth\n");
     for e in entries {
-        let tags = e.tags.join(";");
+        // Y12: a tag name may itself contain ';'. Doubling every ';' inside a
+        // tag (";;") lets the semicolon-separated Tags column round-trip such
+        // tags; parse_onepassword reverses the escaping.
+        let tags = e
+            .tags
+            .iter()
+            .map(|t| t.replace(';', ";;"))
+            .collect::<Vec<_>>()
+            .join(";");
         out.push_str(&format!(
             "{},{},{},{},{},{},{}\n",
             csv_field(&e.title),
@@ -278,10 +326,18 @@ pub fn parse_onepassword(content: &str) -> Vec<Result<ImportRow, String>> {
     let idx_notes = col("notes");
     let idx_tags = col("tags");
     let idx_otp = col("otpauth");
+    // Y15: fail fast when the mandatory title column is missing.
+    if idx_title.is_none() {
+        return vec![Err("缺少 Title 列，无法识别 1Password CSV 头部".into())];
+    }
+    // Y11: strip the export-side formula-guard apostrophe on non-credential
+    // fields so export → import round-trips guarded values unchanged.
     let get = |row: &[String], idx: Option<usize>| -> String {
-        idx.and_then(|i| row.get(i))
+        let raw = idx
+            .and_then(|i| row.get(i))
             .map(|s| s.trim().to_string())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        unguard_field(&raw)
     };
     // Credential fields must NOT be trimmed (Y3).
     let get_cred = |row: &[String], idx: Option<usize>| -> String {
@@ -301,9 +357,26 @@ pub fn parse_onepassword(content: &str) -> Vec<Result<ImportRow, String>> {
         }
         let tags_raw = get(&row, idx_tags);
         let tags: Vec<String> = {
+            // Y12: ";;" inside a segment is an escaped literal ';'.
+            let mut parts: Vec<String> = Vec::new();
+            let mut cur = String::new();
+            let mut ch = tags_raw.chars().peekable();
+            while let Some(c) = ch.next() {
+                if c == ';' {
+                    if ch.peek() == Some(&';') {
+                        ch.next();
+                        cur.push(';');
+                    } else {
+                        parts.push(std::mem::take(&mut cur));
+                    }
+                } else {
+                    cur.push(c);
+                }
+            }
+            parts.push(cur);
             let mut seen = std::collections::HashSet::new();
-            tags_raw
-                .split(';')
+            parts
+                .into_iter()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty() && seen.insert(s.clone()))
                 .collect()
@@ -597,5 +670,89 @@ mod tests {
         let op = export_onepassword(&[entry("T", "u", pw)]);
         let row1p = parse_onepassword(&op)[0].as_ref().unwrap().clone();
         assert_eq!(row1p.password, pw, "1password roundtrip failed");
+    }
+
+    #[test]
+    fn unguard_field_strips_injection_prefix() {
+        // Y11: export adds apostrophe for formula triggers; re-import strips it.
+        assert_eq!(unguard_field("'=SUM(A1)"), "=SUM(A1)");
+        assert_eq!(unguard_field("'+plus"), "+plus");
+        assert_eq!(unguard_field("'-minus"), "-minus");
+        assert_eq!(unguard_field("'@at"), "@at");
+        // Plain apostrophe-prefixed title must NOT be stripped.
+        assert_eq!(unguard_field("'ordinary"), "'ordinary");
+        // No apostrophe — passthrough.
+        assert_eq!(unguard_field("normal"), "normal");
+    }
+
+    #[test]
+    fn bitwarden_title_roundtrip_guarded_chars() {
+        // Y11: title starting with '=' survives export→import unchanged.
+        for title in ["=SUM(1)", "+plus", "-minus", "@at"] {
+            let csv = export_bitwarden(&[entry(title, "u", "pw")]);
+            let rows = parse_bitwarden(&csv);
+            let row = rows[0].as_ref().unwrap();
+            assert_eq!(
+                row.title, title,
+                "bitwarden title roundtrip failed for {title:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn onepassword_title_roundtrip_guarded_chars() {
+        // Y11: same for 1Password format.
+        for title in ["=SUM(1)", "+plus", "-minus", "@at"] {
+            let csv = export_onepassword(&[entry(title, "u", "pw")]);
+            let rows = parse_onepassword(&csv);
+            let row = rows[0].as_ref().unwrap();
+            assert_eq!(row.title, title, "1P title roundtrip failed for {title:?}");
+        }
+    }
+
+    #[test]
+    fn onepassword_tags_with_semicolons_roundtrip() {
+        // Y12: tags whose names contain ';' must survive export→import.
+        let mut e = entry("T", "u", "pw");
+        e.tags = vec!["a;b".into(), "c".into()];
+        let csv = export_onepassword(&[e]);
+        let rows = parse_onepassword(&csv);
+        let row = rows[0].as_ref().unwrap();
+        assert_eq!(row.tags, vec!["a;b", "c"]);
+    }
+
+    #[test]
+    fn csv_parse_field_start_quote_only() {
+        // Y14: a quote mid-field must be treated as literal data, not a toggle.
+        let rows = parse_csv("a,b\"c,d\n");
+        assert_eq!(rows[0], vec!["a", "b\"c", "d"]);
+    }
+
+    #[test]
+    fn bitwarden_missing_name_column_errors() {
+        // Y15: a CSV missing the mandatory 'name' column must fail fast.
+        let csv = "folder,favorite,type,notes,login_username,login_password\n,,login,note,u,pw\n";
+        let rows = parse_bitwarden(csv);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].is_err());
+        let msg = rows[0].as_ref().unwrap_err();
+        assert!(
+            msg.contains("name"),
+            "error must mention the missing column: {msg}"
+        );
+    }
+
+    #[test]
+    fn onepassword_missing_title_column_errors() {
+        // Y15: same for the 1Password format.
+        let csv = "Username,Password,URL,Notes,Tags,OTPAuth\nu,pw,,,, \n";
+        let rows = parse_onepassword(csv);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].is_err());
+        let msg = rows[0].as_ref().unwrap_err();
+        assert!(
+            msg.contains("Title") || msg.contains("title"),
+            "error must mention the missing column: {msg}"
+        );
     }
 }
