@@ -51,19 +51,22 @@
       clearTotp  = false;
       totpSecret = '';
       password   = '';
-      if (entry !== null && id !== null) {
+      if (entry !== null && id !== null && entry.has_totp) {
         api.getTotpSecret(id).then(s => {
           if (entry?.id === id) totpSecret = s;
-        }).catch(() => {});
+        }).catch(() => {
+          // Non-fatal: TOTP field stays empty; user can re-enter if needed.
+        });
       }
     });
   });
 
   let pwTrimmed = $derived(password.trim());
-  /** True when the raw password differs from its trimmed form (leading/trailing spaces will be stripped on save). */
-  let pwHasEdgeSpaces = $derived(entry !== null && password.length > 0 && pwTrimmed !== password);
-  /** True when the password field has content but it is all whitespace (kept as "leave unchanged"). */
-  let pwIsWhitespaceOnly = $derived(entry !== null && password.length > 0 && pwTrimmed === '');
+  /** True when the raw password differs from its trimmed form — applies in both new and edit mode. */
+  let pwHasEdgeSpaces = $derived(password.length > 0 && pwTrimmed !== password);
+  /** True when the password field has content but it is all whitespace.
+   *  Edit mode: treated as "leave unchanged". New mode: blocked (empty error). */
+  let pwIsWhitespaceOnly = $derived(password.length > 0 && pwTrimmed === '');
 
   function commitTagDraft() {
     const parts = tagDraft.split(/[,，]/).map(t => t.trim()).filter(Boolean);
@@ -103,13 +106,17 @@
     error = '';
     if (!title.trim()) { error = '标题不能为空'; return; }
     if (!entry && !pwTrimmed) { error = '密码不能为空'; return; }
+    // Password is submitted VERBATIM (leading/trailing spaces are part of the
+    // secret, matching backend import behavior). Whitespace-only input in edit
+    // mode means "leave the existing password unchanged".
+    const pwOut = pwIsWhitespaceOnly ? '' : password;
     const input: EntryInput = {
       title: title.trim(), kind: entry?.kind ?? 'login',
-      username: username.trim(), password: pwTrimmed,
+      username: username.trim(), password: pwOut,
       url: url.trim(), totp_secret: clearTotp ? '' : totpSecret.trim(),
       clear_totp: clearTotp, notes, tags,
     };
-    if (entry && pwTrimmed.length > 0) {
+    if (entry && pwOut.length > 0) {
       pendingInput = input;
       confirmOverwritePw = true;
       return;
@@ -167,17 +174,15 @@
         <button type="button" class="pw-row-btn" onclick={() => (showGen = !showGen)}
           title="密码生成器"><Icon name="dice" size={14} /></button>
       </div>
-      {#if entry}
-        {#if pwIsWhitespaceOnly}
-          <p class="hint warn">全为空格，将视为留空（保持原密码不变）</p>
+      {#if pwIsWhitespaceOnly}
+          <p class="hint warn">{entry ? '全为空格，将视为留空（保持原密码不变）' : '密码不能全为空格'}</p>
         {:else if pwHasEdgeSpaces}
           <p class="hint warn">首尾含空格，保存时会自动去除</p>
-        {:else if pwTrimmed.length > 0}
+        {:else if entry && pwTrimmed.length > 0}
           <p class="hint ok">将更新密码</p>
-        {:else}
+        {:else if entry}
           <p class="hint muted">留空则保持原密码不变</p>
         {/if}
-      {/if}
     </div>
 
     {#if showGen}

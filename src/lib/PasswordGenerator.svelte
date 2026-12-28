@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, type GenerateOptions } from './api';
+  import { api, type GenerateOptions, errMsg } from './api';
   import { checkPasswordStrength } from './strength';
 
   let { onUse }: { onUse: (pw: string) => void } = $props();
@@ -17,7 +17,7 @@
     try {
       result = await api.generatePassword({ length, useUpper, useLower, useDigit, useSymbol });
     } catch (e) {
-      error = String(e);
+      error = errMsg(e);
     }
   }
 

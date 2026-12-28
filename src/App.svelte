@@ -16,6 +16,7 @@
   type View = 'detail' | 'editor';
 
   let status = $state<VaultStatus>('Loading');
+  let statusError = $state(false);
   let masterPassword = $state('');
   let confirmPassword = $state(''); // only used on Uninitialized screen
   let error = $state('');
@@ -119,7 +120,7 @@
   }
 
   async function refreshNativeExportPath() {
-    const isAutoFill = !nativeExportPath || /vaulto_backup_\d+\.vaulto$/.test(nativeExportPath);
+    const isAutoFill = !nativeExportPath || /vaulto-backup_\d+\.vaulto$/.test(nativeExportPath);
     if (!isAutoFill) return;
     try {
       nativeExportPath = await api.defaultNativeExportPath();
@@ -287,14 +288,23 @@
   let selectedEntry = $derived(entries.find(e => e.id === selectedId) ?? null);
 
   async function refreshStatus() {
-    status = await api.vaultStatus();
+    try {
+      status = await api.vaultStatus();
+      statusError = false;
+    } catch {
+      // Backend not ready or invoke failed: surface a recoverable error state
+      // instead of hanging on 加载中 forever (Y23).
+      statusError = true;
+    }
   }
 
   async function loadEntries() {
     try {
       entries = await api.listEntries();
-    } catch {
-      if (status !== 'Unlocked') entries = [];
+    } catch (e) {
+      // Y26: a stale list is worse than a visible error — surface it.
+      if (status === 'Unlocked') actionError = `刷新条目列表失败：${errMsg(e)}`;
+      else entries = [];
     }
   }
 
@@ -321,8 +331,11 @@
       await api.createVault(masterPassword);
       masterPassword = '';
       confirmPassword = '';
-      await refreshStatus();
-      await loadEntries();
+      // Y23: refresh failures must not misreport the successful create.
+      try {
+        await refreshStatus();
+        await loadEntries();
+      } catch { /* status stays; non-fatal */ }
     } catch (e) {
       error = errMsg(e);
     } finally {
@@ -346,8 +359,11 @@
     try {
       await api.unlock(masterPassword);
       masterPassword = '';
-      await refreshStatus();
-      await loadEntries();
+      // Y23: refresh failures must not misreport the successful unlock.
+      try {
+        await refreshStatus();
+        await loadEntries();
+      } catch { /* status stays; non-fatal */ }
     } catch (e) {
       error = errMsg(e);
       startCooldownPoll();
@@ -363,16 +379,14 @@
     const target = e.target as HTMLElement;
     if (target.closest('button')) return;
     if (e.button !== 0) return;
-    getCurrentWindow().startDragging();
+    getCurrentWindow().startDragging().catch(() => {});
   }
 
-  /** Window drag for auth screens (uninitialized / locked): dragging the
-   *  background moves the frameless window; inputs/buttons stay clickable. */
   function handleAuthScreenDown(e: MouseEvent) {
     const target = e.target as HTMLElement;
     if (target.closest('button, input, a, select, textarea')) return;
     if (e.button !== 0) return;
-    getCurrentWindow().startDragging();
+    getCurrentWindow().startDragging().catch(() => {});
   }
 
   async function lock() {
@@ -428,6 +442,29 @@
   }
 
   let settingsLockedOnly = $state(false);
+  let settingsModalEl = $state<HTMLDivElement | null>(null);
+
+  /** Minimal focus trap for the settings modal (X15): Tab cycles within the
+   *  dialog; focus starts inside it when opened. Escape is handled by the
+   *  global keydown effect. */
+  function trapSettingsFocus(e: KeyboardEvent) {
+    if (e.key !== 'Tab' || !settingsModalEl) return;
+    const focusables = settingsModalEl.querySelectorAll<HTMLElement>(
+      'button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])'
+    );
+    if (focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey) {
+      if (document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      }
+    } else if (document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
 
   // ---- Auto-lock config ---------------------------------------------------
   // idle: seconds before locking on inactivity (0 = use default 300s label)
@@ -510,7 +547,7 @@
       api.unlockCooldown().then(c => {
         cooldown = c;
         if (c > 0) startCooldownPoll();
-      });
+      }).catch(() => { /* cooldown unknown — treat as none */ });
     }
   });
 
@@ -582,19 +619,28 @@
 </script>
 
 {#if status === 'Loading'}
-  <div class="center-screen"><p class="loading-text">加载中…</p></div>
+  <div class="center-screen">
+    {#if statusError}
+      <div class="auth-card">
+        <p class="error" style="text-align:center">无法连接到后端，请检查应用状态。</p>
+        <button class="auth-card-retry" onclick={() => { statusError = false; refreshStatus(); }}>重试</button>
+      </div>
+    {:else}
+      <p class="loading-text">加载中…</p>
+    {/if}
+  </div>
 
 {:else if status === 'Uninitialized'}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="center-screen" onmousedown={handleAuthScreenDown}>
     <div class="auth-win-controls win-controls">
-      <button class="win-btn" title="最小化" onclick={() => getCurrentWindow().minimize()}>
+      <button class="win-btn" title="最小化" onclick={() => getCurrentWindow().minimize().catch(() => {})}>
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><line x1="1" y1="5" x2="9" y2="5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
       </button>
-      <button class="win-btn" title="最大化 / 还原" onclick={() => getCurrentWindow().toggleMaximize()}>
+      <button class="win-btn" title="最大化 / 还原" onclick={() => getCurrentWindow().toggleMaximize().catch(() => {})}>
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><rect x="1" y="1" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.5"/></svg>
       </button>
-      <button class="win-btn win-close" title="关闭（隐藏到托盘）" onclick={() => getCurrentWindow().close()}>
+      <button class="win-btn win-close" title="关闭（隐藏到托盘）" onclick={() => getCurrentWindow().close().catch(() => {})}>
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2 2L8 8M8 2L2 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
       </button>
     </div>
@@ -630,13 +676,13 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="center-screen" onmousedown={handleAuthScreenDown}>
     <div class="auth-win-controls win-controls">
-      <button class="win-btn" title="最小化" onclick={() => getCurrentWindow().minimize()}>
+      <button class="win-btn" title="最小化" onclick={() => getCurrentWindow().minimize().catch(() => {})}>
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><line x1="1" y1="5" x2="9" y2="5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
       </button>
-      <button class="win-btn" title="最大化 / 还原" onclick={() => getCurrentWindow().toggleMaximize()}>
+      <button class="win-btn" title="最大化 / 还原" onclick={() => getCurrentWindow().toggleMaximize().catch(() => {})}>
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><rect x="1" y="1" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.5"/></svg>
       </button>
-      <button class="win-btn win-close" title="关闭（隐藏到托盘）" onclick={() => getCurrentWindow().close()}>
+      <button class="win-btn win-close" title="关闭（隐藏到托盘）" onclick={() => getCurrentWindow().close().catch(() => {})}>
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2 2L8 8M8 2L2 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
       </button>
     </div>
@@ -660,30 +706,31 @@
         </button>
       </form>
       {#if error}<p class="error">{error}</p>{/if}
+      <button type="button" class="auth-card-link" onclick={openStorageSettings}>恢复备份 / 存储设置</button>
     </div>
   </div>
 
 {:else}
   <div class="app-layout">
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <header class="topbar" data-tauri-drag-region onmousedown={handleTopbarDown}>
-      <span class="logo" data-tauri-drag-region>
+    <header class="topbar" onmousedown={handleTopbarDown}>
+      <span class="logo">
         <Logo size={18} />
-        <span class="logo-name" data-tauri-drag-region>Vaulto</span>
+        <span class="logo-name">Vaulto</span>
       </span>
-      <div class="topbar-spacer" data-tauri-drag-region></div>
+      <div class="topbar-spacer"></div>
       <div class="topbar-actions">
         <button class="topbar-btn" onclick={openSettings}>设置</button>
         <button class="topbar-btn" onclick={() => (showAuditLog = true)}>操作日志</button>
         <button class="topbar-btn topbar-btn-lock" onclick={lock}>锁定</button>
         <span class="win-controls">
-          <button class="win-btn" title="最小化" onclick={() => getCurrentWindow().minimize()}>
+          <button class="win-btn" title="最小化" onclick={() => getCurrentWindow().minimize().catch(() => {})}>
             <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><line x1="1" y1="5" x2="9" y2="5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           </button>
-          <button class="win-btn" title="最大化 / 还原" onclick={() => getCurrentWindow().toggleMaximize()}>
+          <button class="win-btn" title="最大化 / 还原" onclick={() => getCurrentWindow().toggleMaximize().catch(() => {})}>
             <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><rect x="1" y="1" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.5"/></svg>
           </button>
-          <button class="win-btn win-close" title="关闭" onclick={() => getCurrentWindow().close()}>
+          <button class="win-btn win-close" title="关闭" onclick={() => getCurrentWindow().close().catch(() => {})}>
             <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2 2L8 8M8 2L2 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           </button>
         </span>
@@ -734,7 +781,9 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <div class="modal-overlay" onclick={() => (showSettings = false)}
-    role="dialog" aria-modal="true" tabindex="-1">
+    role="dialog" aria-modal="true" tabindex="-1"
+    bind:this={settingsModalEl}
+    onkeydown={trapSettingsFocus}>
     <div class="modal-card settings-card" onclick={e => e.stopPropagation()}>
       <div class="settings-header">
         <h2>设置</h2>
@@ -1048,6 +1097,24 @@
   .auth-card button[type=submit]:disabled { opacity: .5; cursor: not-allowed; box-shadow: none; }
   .auth-card button[type=submit]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .error { color: var(--danger); font-size: 12px; margin: 0; }
+
+  /* Auth screen secondary link/retry buttons (Y1, Y23) */
+  .auth-card-link {
+    background: none; border: none; cursor: pointer;
+    color: var(--ink-4); font-size: 12px; font-family: inherit;
+    text-decoration: underline; text-align: center; padding: 4px 0; margin-top: 4px;
+    transition: color .15s ease;
+  }
+  .auth-card-link:hover { color: var(--accent); }
+  .auth-card-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+  .auth-card-retry {
+    height: 36px; padding: 0 20px;
+    background: var(--accent); color: #fff; border: none;
+    border-radius: var(--radius-s); cursor: pointer;
+    font-size: 13px; font-weight: 600; font-family: inherit;
+    transition: background .15s ease;
+  }
+  .auth-card-retry:hover { background: var(--accent-hover); }
 
   /* Strength bar */
   .strength-bar { display: flex; align-items: center; gap: 8px; }

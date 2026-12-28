@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { api, type AuditLog, formatTs, filterLogs } from './api';
+  import { api, type AuditLog, formatTs, filterLogs, errMsg } from './api';
   import Icon from './Icon.svelte';
 
   let { onClose }: { onClose: () => void } = $props();
 
   let logs = $state<AuditLog[]>([]);
   let loading = $state(true);
+  let loadError = $state('');
 
   let filterAction = $state('all');
   let filterDateFrom = $state('');
@@ -55,7 +56,10 @@
     api.listAuditLogs().then(result => {
       logs = result;
       loading = false;
-    }).catch(() => { loading = false; });
+    }).catch(e => {
+      loadError = errMsg(e);
+      loading = false;
+    });
   });
 </script>
 
@@ -91,6 +95,12 @@
 
     {#if loading}
       <div class="state-msg"><p>加载中…</p></div>
+    {:else if loadError}
+      <div class="state-msg">
+        <div class="empty-icon"><Icon name="shield" size={32} /></div>
+        <p class="load-error">{loadError}</p>
+        <button class="btn-retry" onclick={() => { loading = true; loadError = ''; api.listAuditLogs().then(r => { logs = r; loading = false; }).catch(e => { loadError = errMsg(e); loading = false; }); }}>重试</button>
+      </div>
     {:else if filtered.length === 0}
       <div class="state-msg">
         <div class="empty-icon"><Icon name="shield" size={32} /></div>
@@ -256,4 +266,14 @@
     padding: 48px 0; color: var(--ink-4); font-size: 14px;
   }
   .empty-icon { opacity: .3; color: var(--ink-3); }
+  .load-error { color: var(--danger); font-size: 13px; margin: 0; }
+  .btn-retry {
+    height: 30px; padding: 0 16px;
+    border: 1px solid var(--line-strong); border-radius: var(--radius-s);
+    background: var(--panel-soft); color: var(--ink-2);
+    font-size: 12px; font-family: inherit; cursor: pointer;
+    transition: all .15s ease;
+  }
+  .btn-retry:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
+  .btn-retry:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 </style>

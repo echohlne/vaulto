@@ -69,8 +69,10 @@
     if (revealedPw !== null) { hidePassword(); return; }
     if (revealing) return;
     revealing = true;
+    const reqId = entry.id;
     try {
-      const pw = await api.getPassword(entry.id);
+      const pw = await api.getPassword(reqId);
+      if (entry.id !== reqId) return; // stale — user switched entry before response arrived
       revealedPw = pw;
       revealCountdown = 10;
       revealTimer = setInterval(() => {
